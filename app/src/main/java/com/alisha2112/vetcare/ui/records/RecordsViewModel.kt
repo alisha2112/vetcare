@@ -10,6 +10,7 @@ import com.alisha2112.vetcare.data.model.ObservationType
 import com.alisha2112.vetcare.data.model.VetObservation
 import com.alisha2112.vetcare.data.repository.ObservationRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.alisha2112.vetcare.notifications.work.ReminderScheduler
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -34,7 +35,8 @@ data class AddObservationUiState(
 class RecordsViewModel @Inject constructor(
     private val repository: ObservationRepository,
     private val csvExporter: ObservationCsvExporter,
-    private val accessGuard: DataAccessGuard
+    private val accessGuard: DataAccessGuard,
+    private val reminderScheduler: ReminderScheduler
 ) : ViewModel() {
 
     // Власник захоплюється один раз: ViewModel створюється в області
@@ -167,6 +169,11 @@ class RecordsViewModel @Inject constructor(
                 _addState.value = AddObservationUiState(
                     saved = true
                 )
+
+                // Пороги перевіряються одразу, а не лише періодичною задачею.
+                if (type == ObservationType.TEMPERATURE || type == ObservationType.PULSE) {
+                    runCatching { reminderScheduler.checkThresholds(currentOwner) }
+                }
 
             } catch (exception: CancellationException) {
                 _addState.value = AddObservationUiState()

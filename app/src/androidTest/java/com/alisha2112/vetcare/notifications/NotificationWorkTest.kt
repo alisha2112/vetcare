@@ -83,7 +83,10 @@ class NotificationWorkTest {
         override fun showDailySummary(petName: String, date: String, summary: DaySummaryData): Boolean {
             if (permitted) summaries++; return permitted
         }
-        override fun showThresholdAlert(petName: String, alert: ThresholdAlert) = permitted
+        var alerts = 0
+        override fun showThresholdAlert(petName: String, alert: ThresholdAlert): Boolean {
+            if (permitted) alerts++; return permitted
+        }
         override fun cancelReminder() = Unit
     }
 
@@ -243,6 +246,46 @@ class NotificationWorkTest {
         assertEquals(WorkInfo.State.SUCCEEDED, finished!!.state)
         assertEquals(1, notifications.reminders)
         assertEquals(0L, settings.runtime(OWNER_A.userId).snoozedUntilMillis)
+    }
+
+    @Test
+    fun thresholdCheckAlertsOnceWithoutFeedingReminderAndNotAgainAfterUndo() = runBlocking {
+        settings.update(OWNER_A.userId) {
+            it.copy(remindersEnabled = false, alertsEnabled = true, temperatureMax = 39.5)
+        }
+        repository.addRecord(OWNER_A, "Рекс", ObservationType.TEMPERATURE, 40.2, "")
+        val data = androidx.work.Data.Builder()
+            .putAll(ReminderScheduler.ownerData(OWNER_A))
+            .putBoolean(ReminderScheduler.KEY_ALERTS_ONLY, true)
+            .build()
+        assertEquals(ListenableWorker.Result.success(), run<FeedingCheckWorker>(data))
+        assertEquals(1, notifications.alerts)
+        assertEquals(0, notifications.reminders)
+
+        // Delete + Undo повертає той самий запис — повторного попередження немає.
+        val record = repository.observeRecords(OWNER_A, ObservationType.TEMPERATURE).first().single()
+        val deleted = repository.deleteRecord(OWNER_A, record.id)!!
+        assertTrue(repository.restoreRecord(OWNER_A, deleted))
+        run<FeedingCheckWorker>(data)
+        assertEquals(1, notifications.alerts)
+    }
+
+    @Test
+    fun exhaustedDailySummaryKeepsChainWithoutEndlessRetry() {
+        access = BackgroundAccess.NotReady
+        val data = androidx.work.Data.Builder()
+            .putAll(ReminderScheduler.ownerData(OWNER_A))
+            .putString(ReminderScheduler.KEY_SUMMARY_DATE, LocalDate.now().toString())
+            .build()
+        assertEquals(ListenableWorker.Result.retry(), run<DailySummaryWorker>(data, attempt = 0))
+        // Остання спроба: без retry, але наступний підсумок заплановано.
+        assertEquals(
+            ListenableWorker.Result.success(),
+            run<DailySummaryWorker>(data, attempt = ReminderScheduler.MAX_ATTEMPTS - 1)
+        )
+        assertEquals(0, notifications.summaries)
+        val next = workManager.getWorkInfosForUniqueWork(ReminderScheduler.summaryName(OWNER_A.userId)).get()
+        assertEquals(1, next.count { it.state == WorkInfo.State.ENQUEUED })
     }
 
     @Test

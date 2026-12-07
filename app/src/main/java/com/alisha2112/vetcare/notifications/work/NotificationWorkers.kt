@@ -17,6 +17,7 @@ import com.alisha2112.vetcare.notifications.NotificationSettingsRepository
 import com.alisha2112.vetcare.notifications.work.ReminderScheduler.Companion.KEY_ACTION
 import com.alisha2112.vetcare.notifications.work.ReminderScheduler.Companion.KEY_EVENT_ID
 import com.alisha2112.vetcare.notifications.work.ReminderScheduler.Companion.KEY_FROM_SNOOZE
+import com.alisha2112.vetcare.notifications.work.ReminderScheduler.Companion.KEY_ALERTS_ONLY
 import com.alisha2112.vetcare.notifications.work.ReminderScheduler.Companion.KEY_LOGIN_ID
 import com.alisha2112.vetcare.notifications.work.ReminderScheduler.Companion.KEY_SUMMARY_DATE
 import com.alisha2112.vetcare.notifications.work.ReminderScheduler.Companion.KEY_USER_ID
@@ -70,7 +71,16 @@ abstract class SessionBoundWorker(
     }
 
     protected fun retryOrFail(): Result =
-        if (runAttemptCount + 1 >= MAX_ATTEMPTS) Result.failure() else Result.retry()
+        if (runAttemptCount + 1 >= MAX_ATTEMPTS) onAttemptsExhausted() else Result.retry()
+
+    /** Усі спроби вичерпано (сесія актуальна, але дані недоступні або сталася помилка). */
+    protected open fun onAttemptsExhausted(): Result = Result.failure()
+
+    protected fun inputOwner(): DataOwner? {
+        val userId = inputData.getLong(KEY_USER_ID, -1L)
+        val loginId = inputData.getString(KEY_LOGIN_ID)
+        return if (userId > 0L && !loginId.isNullOrBlank()) DataOwner(userId, loginId) else null
+    }
 }
 
 /** Перевірка денної норми годування та порогів (періодично, «зараз» або після «пізніше»). */
@@ -102,8 +112,10 @@ class FeedingCheckWorker @AssistedInject constructor(
         val records = repository.observeRecords(owner).first()
 
         // Сповіщення публікуються лише в межах актуальної сесії.
+        val alertsOnly = inputData.getBoolean(KEY_ALERTS_ONLY, false)
+
         guard.withAccess(owner) {
-            if (settings.feedingConfigured) {
+            if (settings.feedingConfigured && !alertsOnly) {
                 val progress = FeedingStats.feedingProgress(
                     records, settings.petName, today, settings.dailyNormGrams
                 )
@@ -218,6 +230,17 @@ class DailySummaryWorker @AssistedInject constructor(
             }
             scheduler.scheduleNextSummary(owner, ZonedDateTime.now())
         }
+        return Result.success()
+    }
+
+    /**
+     * Підсумок за цю дату пропускається, але ланцюжок не обривається:
+     * наступний підсумок планується (один запуск на добу, без нескінченних повторів).
+     * Логаут скасовує його разом з іншими задачами сесії.
+     */
+    override fun onAttemptsExhausted(): Result {
+        val owner = inputOwner() ?: return Result.failure()
+        scheduler.scheduleNextSummary(owner, ZonedDateTime.now())
         return Result.success()
     }
 }

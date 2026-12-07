@@ -2,7 +2,10 @@ package com.alisha2112.vetcare
 
 import com.alisha2112.vetcare.data.owner.SessionDataCleaner
 import javax.inject.Inject
+import android.graphics.Color
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -73,6 +76,15 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.DARK -> true
             }
 
+            // Іконки системних панелей відповідають темі застосунку, а не системи.
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { darkTheme },
+                    navigationBarStyle = SystemBarStyle.auto(LIGHT_SCRIM, DARK_SCRIM) { darkTheme }
+                )
+                onDispose { }
+            }
+
             VetCareTheme(darkTheme = darkTheme) {
                 VetCareApp(
                     userSettings = userSettings,
@@ -95,5 +107,11 @@ class MainActivity : FragmentActivity() {
             .setAllowedAuthenticators(DeviceAuthenticators.allowed)
             .build()
         biometricPrompt.authenticate(info)
+    }
+
+    private companion object {
+        // Значення за замовчуванням androidx.activity для навігаційної панелі.
+        val LIGHT_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+        val DARK_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
     }
 }

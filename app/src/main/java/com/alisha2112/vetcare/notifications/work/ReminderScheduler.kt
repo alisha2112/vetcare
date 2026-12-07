@@ -101,6 +101,19 @@ class ReminderScheduler @Inject constructor(
         workManager.enqueueUniqueWork(checkNowName(owner.userId), ExistingWorkPolicy.REPLACE, request)
     }
 
+    /**
+     * Перевірка лише порогів одразу після збереження температури чи пульсу
+     * (без нагадувань про годування). Задачі виконуються послідовно,
+     * тож одне спостереження не дає двох попереджень.
+     */
+    fun checkThresholds(owner: DataOwner) {
+        val request = OneTimeWorkRequestBuilder<FeedingCheckWorker>()
+            .setInputData(Data.Builder().putAll(ownerData(owner)).putBoolean(KEY_ALERTS_ONLY, true).build())
+            .addTag(SESSION_TAG)
+            .build()
+        workManager.enqueueUniqueWork(thresholdCheckName(owner.userId), ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+    }
+
     /** Повтор нагадування через 10 хвилин; новий «пізніше» замінює попередній. */
     fun snooze(owner: DataOwner) {
         val request = OneTimeWorkRequestBuilder<FeedingCheckWorker>()
@@ -155,6 +168,7 @@ class ReminderScheduler @Inject constructor(
         const val KEY_ACTION = "action"
         const val KEY_EVENT_ID = "event_id"
         const val KEY_FROM_SNOOZE = "from_snooze"
+        const val KEY_ALERTS_ONLY = "alerts_only"
         const val KEY_SUMMARY_DATE = "summary_date"
         const val SNOOZE_MINUTES = 10L
         const val BACKOFF_SECONDS = 30L
@@ -163,6 +177,7 @@ class ReminderScheduler @Inject constructor(
 
         fun periodicName(userId: Long) = "feeding-check-$userId"
         fun checkNowName(userId: Long) = "feeding-check-now-$userId"
+        fun thresholdCheckName(userId: Long) = "threshold-check-$userId"
         fun snoozeName(userId: Long) = "feeding-snooze-$userId"
         fun summaryName(userId: Long) = "daily-summary-$userId"
 

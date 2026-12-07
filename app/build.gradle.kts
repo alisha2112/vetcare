@@ -102,6 +102,11 @@ dependencies {
     // DataStore — налаштування та кеш
     implementation(libs.androidx.datastore.preferences)
 
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
+    androidTestImplementation(libs.androidx.work.testing)
+
     // Retrofit, OkHttp та JSON
     implementation(libs.retrofit)
     implementation(libs.retrofit.kotlinx.converter)

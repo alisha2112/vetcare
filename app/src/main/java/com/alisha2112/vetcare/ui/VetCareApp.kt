@@ -85,6 +85,8 @@ import coil3.compose.AsyncImage
 import com.alisha2112.vetcare.data.account.ProfileRole
 import com.alisha2112.vetcare.data.auth.SessionState
 import com.alisha2112.vetcare.ui.access.LegacyClaimDialog
+import com.alisha2112.vetcare.ui.notifications.NotificationSettingsSection
+import com.alisha2112.vetcare.ui.notifications.NotificationSettingsViewModel
 import com.alisha2112.vetcare.ui.access.LocalDataAccess
 import com.alisha2112.vetcare.ui.access.LocalDataAccessState
 import com.alisha2112.vetcare.ui.access.LocalDataViewModel
@@ -458,6 +460,13 @@ private fun AuthenticatedApp(
                             showAbout = false
                             // Навігацію очищає зміна SessionState.
                             onLogout()
+                        },
+                        notificationsSection = {
+                            val notificationViewModel: NotificationSettingsViewModel = hiltViewModel()
+                            NotificationSettingsSection(
+                                viewModel = notificationViewModel,
+                                onMessage = { message -> scope.launch { snackbar.showSnackbar(message) } }
+                            )
                         }
                     )
                 }
@@ -1670,7 +1679,8 @@ private fun ProfileContent(
     onRoleChange: (ProfileRole) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     logoutInProgress: Boolean,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    notificationsSection: @Composable () -> Unit = {}
 ) {
     val user = state.user
 
@@ -1828,6 +1838,8 @@ private fun ProfileContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        notificationsSection()
 
         Spacer(Modifier.height(16.dp))
 

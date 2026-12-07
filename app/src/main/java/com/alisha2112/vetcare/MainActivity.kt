@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alisha2112.vetcare.data.settings.ThemeMode
 import com.alisha2112.vetcare.ui.VetCareApp
+import com.alisha2112.vetcare.ui.auth.SessionViewModel
 import com.alisha2112.vetcare.ui.settings.SettingsViewModel
 import com.alisha2112.vetcare.ui.theme.VetCareTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -18,6 +19,9 @@ import dagger.hilt.android.AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val settingsViewModel: SettingsViewModel by viewModels()
+
+    // Activity-рівень: переживає поворот, відновлює сесію один раз.
+    private val sessionViewModel: SessionViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,8 +41,8 @@ class MainActivity : ComponentActivity() {
             VetCareTheme(darkTheme = darkTheme) {
                 VetCareApp(
                     userSettings = userSettings,
-                    onSaveUserName = settingsViewModel::saveUserName,
-                    onThemeModeChange = settingsViewModel::setThemeMode
+                    onThemeModeChange = settingsViewModel::setThemeMode,
+                    sessionViewModel = sessionViewModel
                 )
             }
         }

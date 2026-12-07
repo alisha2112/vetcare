@@ -65,6 +65,39 @@ class KeystoreTokenCipherTest {
     }
 
     @Test
+    fun sessionKeyInvalidationKeepsNotesKeyWorking() {
+        // Один екземпляр провайдера для шифру й інвалідації — як у CryptoModule.
+        val sessionProvider = AndroidKeystoreKeyProvider(sessionAlias, allowInvalidation = true)
+        val sessionCipher = AesGcmTokenCipher(sessionProvider, "vetcare:session:test")
+        val notesCipher = AesGcmTokenCipher(
+            AndroidKeystoreKeyProvider(notesAlias, allowInvalidation = false),
+            "vetcare:notes:test"
+        )
+
+        val oldSession = sessionCipher.encrypt("old-session")
+        val note = notesCipher.encrypt("Примітка: Рекс 🐾")
+
+        sessionProvider.invalidateKey()
+
+        assertFalse(keyStore().containsAlias(sessionAlias))
+        try {
+            sessionCipher.decrypt(oldSession)
+            fail("Старий шифротекст не повинен розшифровуватися після інвалідації")
+        } catch (exception: TokenCipherException) {
+            assertEquals(TokenCipherException.Reason.KEY_UNAVAILABLE, exception.reason)
+        }
+
+        // Новий ключ створюється для нової сесії.
+        val newSession = sessionCipher.encrypt("new-session")
+        assertTrue(keyStore().containsAlias(sessionAlias))
+        assertEquals("new-session", sessionCipher.decrypt(newSession))
+
+        // Незалежний ключ приміток не зачеплено.
+        assertTrue(keyStore().containsAlias(notesAlias))
+        assertEquals("Примітка: Рекс 🐾", notesCipher.decrypt(note))
+    }
+
+    @Test
     fun missingKeyIsReportedWithoutCreatingNewKey() {
         val encrypted = cipher(sessionAlias).encrypt("secret")
         keyStore().deleteEntry(sessionAlias)

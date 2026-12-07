@@ -25,6 +25,11 @@ import javax.inject.Singleton
 @Retention(AnnotationRetention.BINARY)
 annotation class SessionDataStore
 
+/** DataStore `vetcare_account_prefs`: налаштування окремо за userId. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class AccountPreferencesDataStore
+
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class AuthModule {
@@ -48,6 +53,17 @@ abstract class AuthModule {
                 // Пошкоджений файл не повинен ламати запуск: сесія просто зникає.
                 corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
                 produceFile = { context.preferencesDataStoreFile("vetcare_session") }
+            )
+
+        @Provides
+        @Singleton
+        @AccountPreferencesDataStore
+        fun provideAccountPreferencesDataStore(
+            @ApplicationContext context: Context
+        ): DataStore<Preferences> =
+            PreferenceDataStoreFactory.create(
+                corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+                produceFile = { context.preferencesDataStoreFile("vetcare_account_prefs") }
             )
     }
 }

@@ -39,6 +39,11 @@ annotation class AuthNetwork
 @Retention(AnnotationRetention.BINARY)
 annotation class RefreshNetwork
 
+/** Клієнт для завантаження аватарів: без interceptor та authenticator. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class AvatarNetwork
+
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
@@ -131,6 +136,16 @@ object NetworkModule {
         json: Json
     ): AuthApi =
         buildRetrofit(baseUrl, client, json).create(AuthApi::class.java)
+
+    @Provides
+    @Singleton
+    @AvatarNetwork
+    fun provideAvatarOkHttpClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .build()
 
     /**
      * Спільні налаштування клієнтів DummyJSON. Перенаправлення вимкнено,

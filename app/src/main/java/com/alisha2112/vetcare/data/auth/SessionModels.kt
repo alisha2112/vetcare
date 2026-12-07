@@ -21,7 +21,23 @@ sealed interface SessionState {
     data class Unauthenticated(
         val reason: Reason = Reason.NONE
     ) : SessionState {
-        enum class Reason { NONE, LOGGED_OUT, SESSION_EXPIRED, RESTORE_FAILED }
+        enum class Reason {
+            NONE,
+            LOGGED_OUT,
+            SESSION_EXPIRED,
+
+            /** Збережена сесія пошкоджена або ключ недоступний; її видалено. */
+            RESTORE_FAILED,
+
+            /** Тимчасова помилка читання сховища: дані збережено, можна повторити. */
+            STORAGE_UNAVAILABLE,
+
+            /**
+             * Сесію завершено в пам'яті, але збережену копію не вдалося
+             * інвалідувати. Новий вхід заблоковано до успішного повтору logout.
+             */
+            CLEANUP_PENDING
+        }
     }
 
     data class Authenticated(

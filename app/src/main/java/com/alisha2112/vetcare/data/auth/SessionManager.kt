@@ -33,13 +33,23 @@ class SessionManager @Inject constructor(
 
     private var active: StoredSession? = null // guarded by lock
 
+    /** Збережену копію завершеної сесії не вдалося інвалідувати. Guarded by persistMutex. */
+    private var cleanupPending = false
+
     private val _state = MutableStateFlow<SessionState>(SessionState.Restoring)
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
-    /** Відновлення запам'ятованої сесії під час старту. Мережу не використовує. */
+    /**
+     * Відновлення запам'ятованої сесії під час старту. Мережу не використовує.
+     * Повторний виклик дозволений лише після тимчасової помилки читання.
+     */
     suspend fun restore() {
         persistMutex.withLock {
-            if (_state.value != SessionState.Restoring) return
+            val current = _state.value
+            val retryAfterReadError = current is SessionState.Unauthenticated &&
+                current.reason == SessionState.Unauthenticated.Reason.STORAGE_UNAVAILABLE
+            if (current != SessionState.Restoring && !retryAfterReadError) return
+            if (retryAfterReadError) _state.value = SessionState.Restoring
 
             when (val result = storage.read()) {
                 is SessionReadResult.Restored -> publish(result.session)
@@ -47,16 +57,13 @@ class SessionManager @Inject constructor(
                 SessionReadResult.Empty ->
                     publishLoggedOut(SessionState.Unauthenticated.Reason.NONE)
 
-                is SessionReadResult.Corrupted -> {
-                    // Пошкоджену сесію не використовуємо й видаляємо;
-                    // ключ Keystore при цьому не чіпаємо.
-                    clearStorageQuietly()
-                    publishLoggedOut(SessionState.Unauthenticated.Reason.RESTORE_FAILED)
-                }
+                is SessionReadResult.Corrupted ->
+                    // Пошкоджену сесію не використовуємо й видаляємо.
+                    finishLoggedOut(SessionState.Unauthenticated.Reason.RESTORE_FAILED)
 
-                // Тимчасова помилка читання: дані не видаляємо.
+                // Тимчасова помилка читання: дані не видаляємо, можна повторити.
                 is SessionReadResult.Unavailable ->
-                    publishLoggedOut(SessionState.Unauthenticated.Reason.RESTORE_FAILED)
+                    publishLoggedOut(SessionState.Unauthenticated.Reason.STORAGE_UNAVAILABLE)
             }
         }
     }
@@ -80,6 +87,10 @@ class SessionManager @Inject constructor(
         )
 
         persistMutex.withLock {
+            if (cleanupPending) {
+                // Новий вхід заборонено, доки стара сесія не інвалідована.
+                throw SessionStorageException(IllegalStateException("Session cleanup pending"))
+            }
             if (rememberMe) {
                 storage.save(session)
             } else {
@@ -100,9 +111,20 @@ class SessionManager @Inject constructor(
      */
     suspend fun logout(): Boolean =
         persistMutex.withLock {
-            publishLoggedOut(SessionState.Unauthenticated.Reason.LOGGED_OUT)
-            clearStorageQuietly()
+            finishLoggedOut(SessionState.Unauthenticated.Reason.LOGGED_OUT)
         }
+
+    /**
+     * Очищає пам'ять та інвалідує сховище. За повної відмови сховища
+     * переходить у CLEANUP_PENDING і блокує новий вхід. Викликати під persistMutex.
+     */
+    private suspend fun finishLoggedOut(reason: SessionState.Unauthenticated.Reason): Boolean {
+        publishLoggedOut(reason)
+        val cleared = clearStorageQuietly()
+        cleanupPending = !cleared
+        if (!cleared) publishLoggedOut(SessionState.Unauthenticated.Reason.CLEANUP_PENDING)
+        return cleared
+    }
 
     /** Поточні дані для підпису запиту. Без I/O. */
     fun snapshot(): AuthSnapshot? = synchronized(lock) { active?.toSnapshot() }
@@ -170,7 +192,9 @@ class SessionManager @Inject constructor(
         persistMutex.withLock {
             // Якщо тим часом відбувся новий вхід, його запис уже замінив
             // або очистив сховище — не видаляємо чужу сесію.
-            if (synchronized(lock) { active } == null) clearStorageQuietly()
+            if (synchronized(lock) { active } == null) {
+                finishLoggedOut(SessionState.Unauthenticated.Reason.SESSION_EXPIRED)
+            }
         }
         return true
     }

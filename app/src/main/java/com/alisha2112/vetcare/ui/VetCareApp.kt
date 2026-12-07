@@ -3,6 +3,10 @@ package com.alisha2112.vetcare.ui
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
+import com.alisha2112.vetcare.BuildConfig
+import com.alisha2112.vetcare.ui.lock.BiometricSettingsSection
+import com.alisha2112.vetcare.ui.lock.BiometricSettingsViewModel
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -86,6 +90,9 @@ import com.alisha2112.vetcare.data.account.ProfileRole
 import com.alisha2112.vetcare.data.auth.SessionState
 import com.alisha2112.vetcare.ui.access.LegacyClaimDialog
 import com.alisha2112.vetcare.ui.notifications.NotificationSettingsSection
+import com.alisha2112.vetcare.ui.lock.BiometricLockScreen
+import com.alisha2112.vetcare.ui.lock.BiometricLockViewModel
+import com.alisha2112.vetcare.security.biometric.AppLockState
 import com.alisha2112.vetcare.ui.notifications.NotificationSettingsViewModel
 import com.alisha2112.vetcare.ui.access.LocalDataAccess
 import com.alisha2112.vetcare.ui.access.LocalDataAccessState
@@ -138,9 +145,12 @@ data object ObservationsMapRoute
 fun VetCareApp(
     userSettings: UserSettings,
     onThemeModeChange: (ThemeMode) -> Unit,
-    sessionViewModel: SessionViewModel
+    sessionViewModel: SessionViewModel,
+    lockViewModel: BiometricLockViewModel,
+    onAuthenticate: (String) -> Unit
 ) {
     val sessionState by sessionViewModel.state.collectAsStateWithLifecycle()
+    val lockState by lockViewModel.state.collectAsStateWithLifecycle()
     val logoutInProgress by sessionViewModel.logoutInProgress.collectAsStateWithLifecycle()
 
     when (val state = sessionState) {
@@ -166,14 +176,33 @@ fun VetCareApp(
             }
 
         is SessionState.Authenticated -> key(state.loginId) {
-            ViewModelScope("session:${state.loginId}") {
-                AuthenticatedApp(
-                    session = state,
-                    userSettings = userSettings,
-                    onThemeModeChange = onThemeModeChange,
-                    logoutInProgress = logoutInProgress,
-                    onLogout = sessionViewModel::logout
-                )
+            val lock = lockState
+            when {
+                // Захищений інтерфейс компонується лише після явного
+                // Unlocked саме для цього loginId.
+                lock is AppLockState.Locked && lock.loginId == state.loginId ->
+                    ViewModelScope("lock") {
+                        BiometricLockScreen(
+                            loginId = state.loginId,
+                            viewModel = lockViewModel,
+                            onAuthenticate = onAuthenticate,
+                            logoutInProgress = logoutInProgress,
+                            onLogout = sessionViewModel::logout
+                        )
+                    }
+
+                lock is AppLockState.Unlocked && lock.loginId == state.loginId ->
+                    ViewModelScope("session:${state.loginId}") {
+                        AuthenticatedApp(
+                            session = state,
+                            userSettings = userSettings,
+                            onThemeModeChange = onThemeModeChange,
+                            logoutInProgress = logoutInProgress,
+                            onLogout = sessionViewModel::logout
+                        )
+                    }
+
+                else -> ViewModelScope("lock-check") { SessionLoadingScreen() }
             }
         }
     }
@@ -467,6 +496,11 @@ private fun AuthenticatedApp(
                                 viewModel = notificationViewModel,
                                 onMessage = { message -> scope.launch { snackbar.showSnackbar(message) } }
                             )
+                            val biometricViewModel: BiometricSettingsViewModel = hiltViewModel()
+                            BiometricSettingsSection(
+                                viewModel = biometricViewModel,
+                                onMessage = { message -> scope.launch { snackbar.showSnackbar(message) } }
+                            )
                         }
                     )
                 }
@@ -555,10 +589,16 @@ private fun AuthenticatedApp(
             },
             text = {
                 Text(
-                    "Навчальний прототип АІС «Ветеринарна клініка». " +
-                            "Авторизація виконується через навчальний сервер " +
-                            "DummyJSON. Спостереження зберігаються локально " +
-                            "на пристрої у базі даних Room."
+                    "Навчальний прототип АІС «Ветеринарна клініка».\n\n" +
+                        "Версія ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}, " +
+                        "${BuildConfig.BUILD_LABEL}).\n" +
+                        "Авторизація: навчальний API DummyJSON " +
+                        "(${Uri.parse(BuildConfig.AUTH_BASE_URL).host}), лише HTTPS.\n\n" +
+                        "Спостереження зберігаються локально в базі Room. " +
+                        "Текст приміток шифрується ключем Android Keystore (AES-GCM); " +
+                        "інші поля бази та фото не шифруються. Сесія зберігається " +
+                        "зашифрованою лише з опцією «Запам'ятати мене».\n" +
+                        "Біометричний захист (у профілі) обмежує лише доступ до інтерфейсу."
                 )
             },
             confirmButton = {
@@ -991,6 +1031,30 @@ private fun RecordsContent(
     var showAdd by rememberSaveable {
         mutableStateOf(false)
     }
+    var showExportWarning by rememberSaveable { mutableStateOf(false) }
+
+    if (showExportWarning) {
+        AlertDialog(
+            onDismissRequest = { showExportWarning = false },
+            title = { Text("Експорт у CSV") },
+            text = {
+                Text(
+                    "Файл CSV містить спостереження та примітки у відкритому вигляді. " +
+                        "Після передавання в інший застосунок його копії можуть " +
+                        "залишитися там і не захищаються VetCare."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExportWarning = false
+                    onExport()
+                }) { Text("Експортувати") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportWarning = false }) { Text("Скасувати") }
+            }
+        )
+    }
 
     LaunchedEffect(addState.saved) {
         if (addState.saved) {
@@ -1022,7 +1086,7 @@ private fun RecordsContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = onExport,
+                    onClick = { showExportWarning = true },
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp),

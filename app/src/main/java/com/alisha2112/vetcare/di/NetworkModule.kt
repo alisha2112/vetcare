@@ -1,5 +1,6 @@
 package com.alisha2112.vetcare.di
 
+import com.alisha2112.vetcare.BuildConfig
 import com.alisha2112.vetcare.data.auth.AuthApi
 import com.alisha2112.vetcare.data.auth.AuthConfig
 import com.alisha2112.vetcare.data.auth.AuthEndpointPolicy
@@ -48,8 +49,7 @@ annotation class AvatarNetwork
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
-    private const val BASE_URL =
-        "https://api.open-meteo.com/"
+    private val BASE_URL = BuildConfig.WEATHER_BASE_URL
 
     @Provides
     @Singleton

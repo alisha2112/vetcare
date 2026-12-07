@@ -1,5 +1,6 @@
 package com.alisha2112.vetcare.data.auth
 
+import com.alisha2112.vetcare.BuildConfig
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import okhttp3.Authenticator
@@ -10,7 +11,8 @@ import okhttp3.Response
 import okhttp3.Route
 
 object AuthConfig {
-    const val BASE_URL = "https://dummyjson.com/"
+    /** Навчальний DummyJSON; задається в BuildConfig (debug/release). */
+    val BASE_URL: String = BuildConfig.AUTH_BASE_URL
     const val TOKEN_LIFETIME_MINUTES = 30
 }
 

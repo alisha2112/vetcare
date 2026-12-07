@@ -41,6 +41,9 @@ class SessionManager @Inject constructor(
 
     private val operations = SessionOperationGate()
 
+    /** loginId сесії, відновленої зі сховища (а не створеної входом з паролем). Guarded by lock. */
+    private var restoredLoginId: String? = null
+
     /** Збережену копію завершеної сесії не вдалося інвалідувати. Guarded by persistMutex. */
     private var cleanupPending = false
 
@@ -60,7 +63,10 @@ class SessionManager @Inject constructor(
             if (retryAfterReadError) _state.value = SessionState.Restoring
 
             when (val result = storage.read()) {
-                is SessionReadResult.Restored -> publish(result.session)
+                is SessionReadResult.Restored -> {
+                    synchronized(lock) { restoredLoginId = result.session.loginId }
+                    publish(result.session)
+                }
 
                 SessionReadResult.Empty ->
                     publishLoggedOut(SessionState.Unauthenticated.Reason.NONE)
@@ -148,6 +154,13 @@ class SessionManager @Inject constructor(
         precondition = { synchronized(lock) { active?.loginId == loginId && active?.userId == userId } },
         block = block
     )
+
+    /**
+     * true, якщо сесію [loginId] відновлено із запам'ятованого сховища
+     * (вхід без пароля в цьому процесі) — для захисту інтерфейсу біометрією.
+     */
+    fun isRestoredSession(loginId: String): Boolean =
+        synchronized(lock) { restoredLoginId == loginId }
 
     /** Поточні дані для підпису запиту. Без I/O. */
     fun snapshot(): AuthSnapshot? = synchronized(lock) { active?.toSnapshot() }

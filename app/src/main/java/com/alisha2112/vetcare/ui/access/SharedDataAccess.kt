@@ -7,32 +7,41 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.alisha2112.vetcare.data.owner.PreparationState
 
 /**
- * ЄДИНА точка тимчасового обмеження доступу до спільних локальних даних.
- *
- * Room v3 ще не прив'язує записи до акаунтів, тому до етапу 4 заблоковано:
- * журнал, деталі, статистику, карти, маршрут дня, фото та запис
- * вимірювань BLE/крокоміра. Після Room v4 та ізоляції даних досить
- * встановити [LOCKED] = false (і прибрати цей механізм).
+ * ЄДИНА точка контролю доступу до локальних даних в інтерфейсі.
+ * Надається лише всередині авторизованої частини застосунку;
+ * за замовчуванням (поза сесією) доступ закрито.
  */
-object SharedDataAccess {
-    const val LOCKED: Boolean = true
+@Immutable
+data class LocalDataAccess(
+    val state: PreparationState,
+    val onRetry: () -> Unit
+) {
+    val ready: Boolean get() = state == PreparationState.Ready
+}
+
+val LocalDataAccessState = staticCompositionLocalOf {
+    LocalDataAccess(PreparationState.Failed, onRetry = {})
 }
 
 /**
- * Показує [content] лише коли спільні дані доступні. Інакше — пояснення.
- * Обгортає маршрути цілком, тож обхід через Back, старі маршрути
- * чи відновлену навігацію неможливий: заблокований вміст не компонується.
+ * Показує [content] лише коли дані поточного акаунта підготовлено.
+ * Обгортає маршрути цілком: до завершення підготовки вміст не компонується.
  */
 @Composable
 fun SharedDataGate(
@@ -40,10 +49,11 @@ fun SharedDataGate(
     onBack: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    if (SharedDataAccess.LOCKED) {
-        SharedDataLockedContent(featureName = featureName, onBack = onBack)
-    } else {
+    val access = LocalDataAccessState.current
+    if (access.ready) {
         content()
+    } else {
+        SharedDataLockedContent(featureName = featureName, onBack = onBack)
     }
 }
 
@@ -76,25 +86,45 @@ fun SharedDataLockedContent(
     }
 }
 
+/** Стан підготовки: завантаження або помилка з повтором. */
 @Composable
 fun SharedDataLockedNotice(modifier: Modifier = Modifier) {
+    val access = LocalDataAccessState.current
     Card(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "Тимчасово недоступно",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(
-                text = "Локальні спостереження поки не розділені між акаунтами. " +
-                    "Щоб дані одного користувача не побачив інший, журнал, " +
-                    "статистика, карти, фото, маршрут дня та запис вимірювань " +
-                    "тимчасово вимкнені. Їх буде відновлено після оновлення " +
-                    "локальної бази даних.",
-                style = MaterialTheme.typography.bodyMedium
-            )
+            when (access.state) {
+                PreparationState.Failed -> {
+                    Text(
+                        text = "Не вдалося підготувати локальні дані",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Записи збережено без змін. Журнал, статистика, карти, " +
+                            "маршрут дня та запис вимірювань стануть доступні " +
+                            "після успішної підготовки.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(onClick = access.onRetry) {
+                        Text("Повторити")
+                    }
+                }
+
+                else -> {
+                    Text(
+                        text = "Підготовка локальних даних…",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Оновлюємо базу та шифруємо примітки. " +
+                            "Це відбувається один раз і не видаляє записів.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    CircularProgressIndicator()
+                }
+            }
         }
     }
 }

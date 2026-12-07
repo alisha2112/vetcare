@@ -1,12 +1,17 @@
 package com.alisha2112.vetcare.data.local
 
-import androidx.room.Room
 import androidx.room.testing.MigrationTestHelper
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.alisha2112.vetcare.data.model.ObservationType
+import com.alisha2112.vetcare.data.owner.LegacyRecordsClaimer
+import com.alisha2112.vetcare.data.owner.NoteEncryptionMigrator
+import com.alisha2112.vetcare.data.owner.OWNER_A
+import com.alisha2112.vetcare.data.owner.TestAccessGuard
+import com.alisha2112.vetcare.data.owner.TestNotesKey
 import com.alisha2112.vetcare.data.repository.RoomObservationRepository
+import com.alisha2112.vetcare.di.DatabaseModule
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -20,7 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Перевірка міграцій Room 1 → 2 → 3 на окремій тестовій базі
+ * Перевірка міграцій Room 1 → 2 → 3 → 4 на окремій тестовій базі
  * (реальна база vetcare.db не використовується).
  */
 @RunWith(AndroidJUnit4::class)
@@ -167,115 +172,131 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    fun migrate1To3_fullChainReadableByCurrentRoomModel() = runBlocking {
+    fun migrate3To4_keepsAllFieldsAndAddsOwnerEncryptionAndEventColumns() {
+        helper.createDatabase(testDb, 3).use { db ->
+            db.execSQL(
+                "INSERT INTO observations " +
+                        "(id, pet_name, type, value, note, recorded_at, latitude, longitude, photo_path) " +
+                        "VALUES (3, 'Рекс', 'PULSE', 92.0, 'Примітка v3', '24.10.2026', " +
+                        "50.4501, 30.5234, 'observation_photos/a.jpg')"
+            )
+            db.execSQL(
+                "INSERT INTO observations (id, pet_name, type, value, note, recorded_at) " +
+                        "VALUES (9, 'Луна', 'SLEEP', 7.5, '', '25.10.2026')"
+            )
+        }
+
+        // Перевірка схеми за 4.json (стовпці, DEFAULT, індекси).
+        helper.runMigrationsAndValidate(
+            testDb, 4, true, DatabaseMigrations.MIGRATION_3_4
+        ).use { db ->
+            db.query(
+                "SELECT id, pet_name, type, value, note, recorded_at, latitude, longitude, " +
+                        "photo_path, owner_id, note_encrypted, client_event_id " +
+                        "FROM observations ORDER BY id"
+            ).use { c ->
+                assertEquals(2, c.count)
+                c.moveToNext()
+                assertEquals(3L, c.getLong(0))
+                assertEquals("Рекс", c.getString(1))
+                assertEquals("PULSE", c.getString(2))
+                assertEquals(92.0, c.getDouble(3), 0.0)
+                assertEquals("Примітка v3", c.getString(4))
+                assertEquals("24.10.2026", c.getString(5))
+                assertEquals(50.4501, c.getDouble(6), 1e-9)
+                assertEquals(30.5234, c.getDouble(7), 1e-9)
+                assertEquals("observation_photos/a.jpg", c.getString(8))
+                assertTrue(c.isNull(9))
+                assertEquals(0, c.getInt(10))
+                assertTrue(c.isNull(11))
+
+                c.moveToNext()
+                assertEquals(9L, c.getLong(0))
+                assertTrue(c.isNull(6))
+                assertTrue(c.isNull(8))
+                assertTrue(c.isNull(9))
+            }
+            db.query(
+                "SELECT name FROM sqlite_master WHERE type = 'index' " +
+                        "AND tbl_name = 'observations' ORDER BY name"
+            ).use { c ->
+                val names = buildList { while (c.moveToNext()) add(c.getString(0)) }
+                assertTrue(names.containsAll(listOf(
+                    "index_observations_client_event_id",
+                    "index_observations_owner_id"
+                )))
+            }
+        }
+    }
+
+    @Test
+    fun migrate1To4_fullChainThenEncryptClaimAndUse() = runBlocking {
         helper.createDatabase(testDb, 1).use { db ->
             db.insertV1Samples()
         }
 
         helper.runMigrationsAndValidate(
-            testDb,
-            3,
-            true,
-            DatabaseMigrations.MIGRATION_1_2,
-            DatabaseMigrations.MIGRATION_2_3
+            testDb, 4, true, *DatabaseMigrations.ALL
         ).use { db ->
             db.assertV1DataPreserved()
         }
 
         val database = openMigratedDatabase()
+        val key = TestNotesKey()
         try {
-            val records = RoomObservationRepository(
-                database.observationDao(),
-                database
-            ).observeRecords().first()
+            val dao = database.observationDao()
+            val guard = TestAccessGuard(OWNER_A)
+            val repository = RoomObservationRepository(dao, database, key.cipher, guard)
 
+            // До явного перенесення старі записи нікому не видно.
+            assertTrue(repository.observeRecords(OWNER_A).first().isEmpty())
+
+            assertEquals(0, NoteEncryptionMigrator(database, dao, key.cipher).migrateAll().remaining)
+            assertEquals(3, LegacyRecordsClaimer(database, dao, guard).claim(OWNER_A))
+
+            val records = repository.observeRecords(OWNER_A).first()
             assertEquals(listOf(5L, 2L, 1L), records.map { it.id })
-
             val sleep = records.single { it.id == 1L }
             assertEquals("Луна", sleep.petName)
             assertEquals(ObservationType.SLEEP, sleep.type)
             assertEquals(8.5, sleep.value, 0.0)
+            assertEquals("Спокійний сон", sleep.note)
             assertEquals("20.10.2026", sleep.recordedAt)
             assertNull(sleep.latitude)
-            assertNull(sleep.longitude)
             assertNull(sleep.photoPath)
+            assertEquals("Корм, \"кома\"", records.single { it.id == 5L }.note)
+
+            // Нові записи та видалення/відновлення після міграції.
+            repository.addRecord(
+                OWNER_A, "Бім", ObservationType.PULSE, 88.0, "З GPS",
+                latitude = 49.8397, longitude = 24.0297,
+                photoPath = "observation_photos/11111111-2222-3333-4444-555555555555.jpg"
+            )
+            repository.addRecord(OWNER_A, "Бім", ObservationType.STEPS, 1234.0, "Крокомір")
+            assertEquals(5, repository.observeRecords(OWNER_A).first().size)
+            assertEquals(1, repository.observeRecords(OWNER_A, ObservationType.STEPS).first().size)
+
+            val old = repository.deleteRecord(OWNER_A, 2L)
+            assertNotNull(old)
+            assertTrue(repository.restoreRecord(OWNER_A, old!!))
+            assertEquals(old, repository.observeRecords(OWNER_A).first().single { it.id == 2L })
         } finally {
-            database.close()
+            key.delete()
         }
     }
 
     @Test
-    fun migratedDatabaseSupportsAllCurrentOperations() = runBlocking {
-        helper.createDatabase(testDb, 1).use { db ->
-            db.insertV1Samples()
-        }
-
+    fun newInstallHasNoAutomaticDemoRecords() = runBlocking {
+        deleteTestDatabase()
         val database = openMigratedDatabase()
-        try {
-            val dao = database.observationDao()
-            val repository = RoomObservationRepository(dao, database)
-
-            repository.addRecord("Бім", ObservationType.TEMPERATURE, 38.4, "Звичайний")
-            repository.addRecord(
-                "Бім", ObservationType.PULSE, 88.0, "З GPS",
-                latitude = 49.8397, longitude = 24.0297
-            )
-            repository.addRecord(
-                "Бім", ObservationType.FEEDING, 150.0, "З фото",
-                photoPath = "observation_photos/11111111-2222-3333-4444-555555555555.jpg"
-            )
-            repository.addRecord("Бім", ObservationType.STEPS, 1234.0, "Крокомір")
-
-            val records = repository.observeRecords().first()
-            assertEquals(7, records.size)
-
-            val gps = records.single { it.note == "З GPS" }
-            assertEquals(49.8397, gps.latitude!!, 1e-9)
-            assertEquals(24.0297, gps.longitude!!, 1e-9)
-
-            val photo = records.single { it.note == "З фото" }
-            assertEquals(
-                "observation_photos/11111111-2222-3333-4444-555555555555.jpg",
-                photo.photoPath
-            )
-
-            val steps = repository.observeRecordsByType(ObservationType.STEPS).first()
-            assertEquals(1, steps.size)
-            assertEquals(1234.0, steps.single().value, 0.0)
-
-            // Видалення та відновлення з усіма полями.
-            val full = records.single { it.note == "З GPS" }
-                .copy(photoPath = "observation_photos/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png")
-            repository.restoreRecord(full)
-
-            val deleted = repository.deleteRecord(full.id)
-            assertEquals(full, deleted)
-            assertNull(dao.findById(full.id))
-
-            repository.restoreRecord(requireNotNull(deleted))
-            val restored = repository.observeRecords().first().single { it.id == full.id }
-            assertEquals(full, restored)
-
-            // Старий запис після міграції теж видаляється й відновлюється.
-            val old = repository.deleteRecord(2L)
-            assertNotNull(old)
-            repository.restoreRecord(old!!)
-            assertEquals(old, repository.observeRecords().first().single { it.id == 2L })
-        } finally {
-            database.close()
+        database.openHelper.writableDatabase.query("SELECT COUNT(*) FROM observations").use {
+            it.moveToFirst()
+            assertEquals(0, it.getInt(0))
         }
     }
 
+    // Та сама конфігурація, що й у застосунку (міграції, callback), але окремий файл.
     private fun openMigratedDatabase(): VetCareDatabase =
-        Room.databaseBuilder(
-            instrumentation.targetContext,
-            VetCareDatabase::class.java,
-            testDb
-        )
-            .addMigrations(
-                DatabaseMigrations.MIGRATION_1_2,
-                DatabaseMigrations.MIGRATION_2_3
-            )
-            .build()
+        DatabaseModule.buildDatabase(instrumentation.targetContext, testDb)
             .also { helper.closeWhenFinished(it) }
 }

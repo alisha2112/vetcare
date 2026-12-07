@@ -1,5 +1,8 @@
 package com.alisha2112.vetcare.ui.sensors
 
+import com.alisha2112.vetcare.data.owner.DataAccessDeniedException
+import com.alisha2112.vetcare.data.owner.DataAccessGuard
+import com.alisha2112.vetcare.data.owner.DataOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.alisha2112.vetcare.sensors.DeviceSensorReader
@@ -40,8 +43,13 @@ data class StepCounterUiState(
 @HiltViewModel
 class StepCounterViewModel @Inject constructor(
     private val sensorReader: DeviceSensorReader,
-    private val recorder: StepCountRecorder
+    private val recorder: StepCountRecorder,
+    accessGuard: DataAccessGuard
 ) : ViewModel() {
+
+    // Власник даних, захоплений при створенні (ViewModel живе в межах одного входу).
+    private val owner: DataOwner? = accessGuard.current()
+
 
     private val _uiState = MutableStateFlow(
         StepCounterUiState(
@@ -129,6 +137,7 @@ class StepCounterViewModel @Inject constructor(
             try {
                 when (
                     val result = recorder.save(
+                        owner = owner ?: throw DataAccessDeniedException(),
                         petName = petName,
                         steps = session.steps,
                         sessionId = session.sessionId,

@@ -26,5 +26,7 @@ fun createTestDataStoreContext(): Context {
         override fun getApplicationContext(): Context = this
 
         override fun getFilesDir(): File = testFilesDir
+
+        override fun getNoBackupFilesDir(): File = testFilesDir
     }
 }

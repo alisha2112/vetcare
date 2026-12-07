@@ -1,5 +1,9 @@
 package com.alisha2112.vetcare.ui.records
 
+import com.alisha2112.vetcare.data.owner.DataAccessDeniedException
+import com.alisha2112.vetcare.data.owner.DataAccessGuard
+import com.alisha2112.vetcare.data.owner.DataOwner
+import kotlinx.coroutines.flow.flowOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.alisha2112.vetcare.data.model.ObservationType
@@ -29,8 +33,14 @@ data class AddObservationUiState(
 @HiltViewModel
 class RecordsViewModel @Inject constructor(
     private val repository: ObservationRepository,
-    private val csvExporter: ObservationCsvExporter
+    private val csvExporter: ObservationCsvExporter,
+    private val accessGuard: DataAccessGuard
 ) : ViewModel() {
+
+    // Власник захоплюється один раз: ViewModel створюється в області
+    // конкретного входу, тож стан ніколи не містить записів іншого акаунта.
+    private val owner: DataOwner? = accessGuard.current()
+
     private val _addState =
         MutableStateFlow(AddObservationUiState())
 
@@ -53,7 +63,7 @@ class RecordsViewModel @Inject constructor(
         _searchQuery.asStateFlow()
 
     val allRecords: StateFlow<List<VetObservation>> =
-        repository.observeRecords().stateIn(
+        (owner?.let { repository.observeRecords(it) } ?: flowOf(emptyList())).stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
             emptyList()
@@ -66,7 +76,8 @@ class RecordsViewModel @Inject constructor(
         ) { type, query ->
             type to query.trim()
         }.flatMapLatest { (type, query) ->
-            repository.observeFiltered(type, query)
+            owner?.let { repository.observeFiltered(it, type, query) }
+                ?: flowOf(emptyList())
         }.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
@@ -134,9 +145,16 @@ class RecordsViewModel @Inject constructor(
             isSaving = true
         )
 
+        val currentOwner = owner
+        if (currentOwner == null) {
+            _addState.value = AddObservationUiState(error = NO_ACCESS)
+            return
+        }
+
         viewModelScope.launch {
             try {
                 repository.addRecord(
+                    owner = currentOwner,
                     petName = petName,
                     type = type,
                     value = value,
@@ -154,6 +172,9 @@ class RecordsViewModel @Inject constructor(
                 _addState.value = AddObservationUiState()
                 throw exception
 
+            } catch (exception: DataAccessDeniedException) {
+                _addState.value = AddObservationUiState(error = NO_ACCESS)
+
             } catch (exception: Exception) {
                 _addState.value = AddObservationUiState(
                     error = "Не вдалося зберегти спостереження. " +
@@ -167,14 +188,25 @@ class RecordsViewModel @Inject constructor(
         id: Long,
         onDeleted: (VetObservation?) -> Unit
     ) {
+        val currentOwner = owner ?: return
         viewModelScope.launch {
-            onDeleted(repository.deleteRecord(id))
+            val deleted = try {
+                repository.deleteRecord(currentOwner, id)
+            } catch (exception: DataAccessDeniedException) {
+                null
+            }
+            onDeleted(deleted)
         }
     }
 
     fun restoreRecord(record: VetObservation) {
+        val currentOwner = owner ?: return
         viewModelScope.launch {
-            repository.restoreRecord(record)
+            try {
+                repository.restoreRecord(currentOwner, record)
+            } catch (exception: DataAccessDeniedException) {
+                // Сесію завершено — відкладене Undo не виконується.
+            }
         }
     }
 
@@ -183,6 +215,10 @@ class RecordsViewModel @Inject constructor(
         onError: (String) -> Unit
     ) {
         if (_isExporting.value) return
+        val currentOwner = owner ?: run {
+            onError(NO_ACCESS)
+            return
+        }
 
         _isExporting.value = true
 
@@ -190,7 +226,7 @@ class RecordsViewModel @Inject constructor(
             try {
                 // Отримуємо всі записи, а не filteredRecords
                 val records = repository
-                    .observeRecords()
+                    .observeRecords(currentOwner)
                     .first()
 
                 if (records.isEmpty()) {
@@ -198,12 +234,18 @@ class RecordsViewModel @Inject constructor(
                     return@launch
                 }
 
-                val uri = csvExporter.export(records)
+                val uri = csvExporter.export(currentOwner, records)
 
-                onReady(uri)
+                // Запізнілий результат не поширюється, якщо сесія вже змінилась.
+                if (accessGuard.isActive(currentOwner)) {
+                    onReady(uri)
+                }
 
             } catch (exception: CancellationException) {
                 throw exception
+
+            } catch (exception: DataAccessDeniedException) {
+                // Сесію завершено під час експорту — нічого не показуємо.
 
             } catch (exception: Exception) {
                 onError(
@@ -216,4 +258,7 @@ class RecordsViewModel @Inject constructor(
         }
     }
 
+    private companion object {
+        const val NO_ACCESS = "Немає доступу до журналу: сесію завершено"
+    }
 }

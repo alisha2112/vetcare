@@ -1,5 +1,11 @@
 package com.alisha2112.vetcare.data.auth
 
+import org.junit.Assert.fail
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -243,6 +249,93 @@ class SessionManagerTest {
         val restored = restartedManager()
         assertEquals(sessionB.loginId, (restored.state.value as SessionState.Authenticated).loginId)
         assertEquals("access-B-1", restored.snapshot()?.accessToken)
+    }
+
+    /** Чекає, доки нові оренди сесії почнуть відхилятися (перехід розпочато). */
+    private suspend fun awaitLeaseRejected(manager: SessionManager, loginId: String, userId: Long) {
+        withTimeout(5_000) {
+            while (true) {
+                try {
+                    manager.withSessionLease(loginId, userId) {}
+                    delay(5)
+                } catch (expected: StaleSessionException) {
+                    return@withTimeout
+                }
+            }
+        }
+    }
+
+    @Test
+    fun logoutWaitsForActiveLocalOperationAndRejectsNewOnes() = runBlocking {
+        val manager = SessionManager(storage)
+        val a = manager.startSession(userA, tokensA, rememberMe = false)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        val operation = async(Dispatchers.Default) {
+            manager.withSessionLease(a.loginId, a.userId) {
+                entered.complete(Unit)
+                release.await()
+                "written"
+            }
+        }
+        entered.await()
+        val logout = async(Dispatchers.Default) { manager.logout() }
+
+        awaitLeaseRejected(manager, a.loginId, a.userId)
+        // Розпочата операція ще триває: стан не опубліковано, logout чекає.
+        assertTrue(manager.state.value is SessionState.Authenticated)
+        assertFalse(logout.isCompleted)
+
+        release.complete(Unit)
+        assertEquals("written", operation.await())
+        assertTrue(logout.await())
+        assertTrue(manager.state.value is SessionState.Unauthenticated)
+    }
+
+    @Test
+    fun expireSessionAlsoWaitsForActiveLocalOperation() = runBlocking {
+        val manager = SessionManager(storage)
+        val a = manager.startSession(userA, tokensA, rememberMe = false)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val operation = async(Dispatchers.Default) {
+            manager.withSessionLease(a.loginId, a.userId) {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        entered.await()
+        val expire = async(Dispatchers.Default) { manager.expireSession(a.loginId) }
+
+        awaitLeaseRejected(manager, a.loginId, a.userId)
+        assertFalse(expire.isCompleted)
+        release.complete(Unit)
+        operation.await()
+        assertTrue(expire.await())
+        assertTrue(manager.state.value is SessionState.Unauthenticated)
+    }
+
+    @Test
+    fun leaseOfPreviousLoginIsRejectedForNextAccount() = runBlocking {
+        val manager = SessionManager(storage)
+        val a = manager.startSession(userA, tokensA, rememberMe = false)
+        assertTrue(manager.logout())
+        val b = manager.startSession(userB, tokensB, rememberMe = false)
+
+        assertLeaseRejected { manager.withSessionLease(a.loginId, a.userId) {} }
+        // loginId нового входу з чужим userId — також відхиляється.
+        assertLeaseRejected { manager.withSessionLease(b.loginId, a.userId) {} }
+        assertEquals(42, manager.withSessionLease(b.loginId, b.userId) { 42 })
+    }
+
+    private suspend fun assertLeaseRejected(block: suspend () -> Unit) {
+        try {
+            block()
+            fail("Очікувалась StaleSessionException")
+        } catch (expected: StaleSessionException) {
+            // очікувано
+        }
     }
 }
 

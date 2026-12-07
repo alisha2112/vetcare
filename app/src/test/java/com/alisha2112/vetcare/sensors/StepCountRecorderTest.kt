@@ -1,5 +1,6 @@
 package com.alisha2112.vetcare.sensors
 
+import com.alisha2112.vetcare.data.owner.DataOwner
 import com.alisha2112.vetcare.data.model.ObservationType
 import com.alisha2112.vetcare.data.model.VetObservation
 import com.alisha2112.vetcare.data.repository.ObservationRepository
@@ -16,6 +17,8 @@ import org.junit.Test
 
 class StepCountRecorderTest {
 
+    private val OWNER = DataOwner(userId = 1L, loginId = "login-a")
+
     private data class SavedRecord(
         val petName: String,
         val type: ObservationType,
@@ -29,34 +32,42 @@ class StepCountRecorderTest {
         val records = mutableListOf<SavedRecord>()
         var shouldFail = false
         var writeGate: CompletableDeferred<Unit>? = null
+        val owners = mutableListOf<DataOwner>()
+        val eventIds = mutableListOf<String>()
 
-        override fun observeRecords(): Flow<List<VetObservation>> = flowOf(emptyList())
-
-        override fun observeRecordsByType(type: ObservationType): Flow<List<VetObservation>> =
-            flowOf(emptyList())
+        override fun observeRecords(
+            owner: DataOwner,
+            type: ObservationType?
+        ): Flow<List<VetObservation>> = flowOf(emptyList())
 
         override fun observeFiltered(
+            owner: DataOwner,
             type: ObservationType?,
             query: String
         ): Flow<List<VetObservation>> = flowOf(emptyList())
 
         override suspend fun addRecord(
+            owner: DataOwner,
             petName: String,
             type: ObservationType,
             value: Double,
             note: String,
             latitude: Double?,
             longitude: Double?,
-            photoPath: String?
-        ) {
+            photoPath: String?,
+            clientEventId: String
+        ): Long {
+            owners.add(owner)
+            eventIds.add(clientEventId)
             writeGate?.await()
             if (shouldFail) throw IllegalStateException("Database error")
             records.add(SavedRecord(petName, type, value, note, latitude, photoPath))
+            return records.size.toLong()
         }
 
-        override suspend fun deleteRecord(id: Long): VetObservation? = null
+        override suspend fun deleteRecord(owner: DataOwner, id: Long): VetObservation? = null
 
-        override suspend fun restoreRecord(record: VetObservation) = Unit
+        override suspend fun restoreRecord(owner: DataOwner, record: VetObservation) = false
     }
 
     @Test
@@ -65,6 +76,7 @@ class StepCountRecorderTest {
         val recorder = StepCountRecorder(repository)
 
         val result = recorder.save(
+            OWNER,
             petName = "  Рекс ",
             steps = 1234L,
             sessionId = 1L,
@@ -87,8 +99,8 @@ class StepCountRecorderTest {
         val repository = FakeRepository()
         val recorder = StepCountRecorder(repository)
 
-        assertTrue(recorder.save("   ", 10L, 1L) is StepSaveResult.Invalid)
-        assertTrue(recorder.save("а".repeat(51), 10L, 1L) is StepSaveResult.Invalid)
+        assertTrue(recorder.save(OWNER, "   ", 10L, 1L) is StepSaveResult.Invalid)
+        assertTrue(recorder.save(OWNER, "а".repeat(51), 10L, 1L) is StepSaveResult.Invalid)
         assertTrue(repository.records.isEmpty())
     }
 
@@ -97,9 +109,9 @@ class StepCountRecorderTest {
         val repository = FakeRepository()
         val recorder = StepCountRecorder(repository)
 
-        assertTrue(recorder.save("Рекс", 0L, 1L) is StepSaveResult.Invalid)
-        assertTrue(recorder.save("Рекс", -5L, 2L) is StepSaveResult.Invalid)
-        assertTrue(recorder.save("Рекс", 5L, 0L) is StepSaveResult.Invalid)
+        assertTrue(recorder.save(OWNER, "Рекс", 0L, 1L) is StepSaveResult.Invalid)
+        assertTrue(recorder.save(OWNER, "Рекс", -5L, 2L) is StepSaveResult.Invalid)
+        assertTrue(recorder.save(OWNER, "Рекс", 5L, 0L) is StepSaveResult.Invalid)
         assertTrue(repository.records.isEmpty())
     }
 
@@ -108,8 +120,8 @@ class StepCountRecorderTest {
         val repository = FakeRepository()
         val recorder = StepCountRecorder(repository)
 
-        assertEquals(StepSaveResult.Saved, recorder.save("Рекс", 100L, 7L))
-        assertEquals(StepSaveResult.AlreadySaved, recorder.save("Рекс", 100L, 7L))
+        assertEquals(StepSaveResult.Saved, recorder.save(OWNER, "Рекс", 100L, 7L))
+        assertEquals(StepSaveResult.AlreadySaved, recorder.save(OWNER, "Рекс", 100L, 7L))
         assertEquals(1, repository.records.size)
     }
 
@@ -118,8 +130,8 @@ class StepCountRecorderTest {
         val repository = FakeRepository()
         val recorder = StepCountRecorder(repository)
 
-        recorder.save("Рекс", 100L, 1L)
-        assertEquals(StepSaveResult.Saved, recorder.save("Рекс", 50L, 2L))
+        recorder.save(OWNER, "Рекс", 100L, 1L)
+        assertEquals(StepSaveResult.Saved, recorder.save(OWNER, "Рекс", 50L, 2L))
         assertEquals(2, repository.records.size)
     }
 
@@ -130,10 +142,10 @@ class StepCountRecorderTest {
         val recorder = StepCountRecorder(repository)
 
         val first = async(start = CoroutineStart.UNDISPATCHED) {
-            recorder.save("Рекс", 100L, 3L)
+            recorder.save(OWNER, "Рекс", 100L, 3L)
         }
         val second = async(start = CoroutineStart.UNDISPATCHED) {
-            recorder.save("Рекс", 100L, 3L)
+            recorder.save(OWNER, "Рекс", 100L, 3L)
         }
 
         repository.writeGate?.complete(Unit)
@@ -151,14 +163,18 @@ class StepCountRecorderTest {
         val recorder = StepCountRecorder(repository)
 
         try {
-            recorder.save("Рекс", 100L, 4L)
+            recorder.save(OWNER, "Рекс", 100L, 4L)
             fail("Очікувався виняток репозиторію")
         } catch (exception: IllegalStateException) {
             // очікувано
         }
 
         repository.shouldFail = false
-        assertEquals(StepSaveResult.Saved, recorder.save("Рекс", 100L, 4L))
+        assertEquals(StepSaveResult.Saved, recorder.save(OWNER, "Рекс", 100L, 4L))
         assertEquals(1, repository.records.size)
+        // Повтор того самого сеансу — той самий client_event_id (без дубля в Room).
+        assertEquals(2, repository.eventIds.size)
+        assertEquals(1, repository.eventIds.distinct().size)
+        assertEquals(listOf(OWNER, OWNER), repository.owners)
     }
 }

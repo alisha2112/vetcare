@@ -84,7 +84,11 @@ import androidx.compose.runtime.key
 import coil3.compose.AsyncImage
 import com.alisha2112.vetcare.data.account.ProfileRole
 import com.alisha2112.vetcare.data.auth.SessionState
-import com.alisha2112.vetcare.ui.access.SharedDataAccess
+import com.alisha2112.vetcare.ui.access.LegacyClaimDialog
+import com.alisha2112.vetcare.ui.access.LocalDataAccess
+import com.alisha2112.vetcare.ui.access.LocalDataAccessState
+import com.alisha2112.vetcare.ui.access.LocalDataViewModel
+import androidx.compose.runtime.CompositionLocalProvider
 import com.alisha2112.vetcare.ui.access.SharedDataGate
 import com.alisha2112.vetcare.ui.access.SharedDataLockedContent
 import com.alisha2112.vetcare.ui.access.SharedDataLockedNotice
@@ -183,9 +187,16 @@ private fun AuthenticatedApp(
     onLogout: () -> Unit
 ) {
     val navController = rememberNavController()
-    // Спільні локальні записи не завантажуються, доки доступ заблоковано.
-    val recordsViewModel: RecordsViewModel? =
-        if (SharedDataAccess.LOCKED) null else hiltViewModel()
+    // Обидві ViewModel належать області цього входу (loginId):
+    // після виходу чи зміни акаунта їхній стан знищується.
+    val localDataViewModel: LocalDataViewModel = hiltViewModel()
+    val recordsViewModel: RecordsViewModel = hiltViewModel()
+    val preparationState by localDataViewModel.preparationState
+        .collectAsStateWithLifecycle()
+    val claimState by localDataViewModel.claim.collectAsStateWithLifecycle()
+    val dataAccess = remember(preparationState) {
+        LocalDataAccess(preparationState, localDataViewModel::retryPreparation)
+    }
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -257,249 +268,273 @@ private fun AuthenticatedApp(
         },
         snackbarHost = { SnackbarHost(snackbar) }
     ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = HomeRoute,
-            modifier = Modifier.padding(padding)
-        ) {
-            composable<BleRoute> {
-                SharedDataGate("Bluetooth LE", onBack = { navController.popBackStack() }) {
-                    BleScreen(
-                        onBack = { navController.popBackStack() }
-                    )
-                }
-            }
-
-            composable<StepCounterRoute> {
-                SharedDataGate("Крокомір", onBack = { navController.popBackStack() }) {
-                    StepCounterScreen(
-                        onBack = { navController.popBackStack() }
-                    )
-                }
-            }
-
-            composable<BubbleLevelRoute> {
-                BubbleLevelScreen(
-                    onBack = { navController.popBackStack() }
-                )
-            }
-
-            composable<HomeRoute> {
-                val weatherViewModel: WeatherViewModel = hiltViewModel()
-
-                val weatherState by weatherViewModel.uiState
-                    .collectAsStateWithLifecycle()
-
-                HomeContent(
-                    records = null, // заблоковано SharedDataAccess до етапу 4
-                    userName = displayName,
-                    weatherState = weatherState,
-                    onRefreshWeather = weatherViewModel::refresh,
-                    onOpenRecords = {
-                        navController.navigate(RecordsRoute)
-                    },
-                    onOpenLocationPermissions = {
-                        navController.navigate(LocationPermissionRoute)
-                    },
-                    onOpenBle = {
-                        navController.navigate(BleRoute)
-                    },
-                    onOpenStepCounter = {
-                        navController.navigate(StepCounterRoute)
-                    },
-                    onOpenBubbleLevel = {
-                        navController.navigate(BubbleLevelRoute)
+        CompositionLocalProvider(LocalDataAccessState provides dataAccess) {
+            NavHost(
+                navController = navController,
+                startDestination = HomeRoute,
+                modifier = Modifier.padding(padding)
+            ) {
+                composable<BleRoute> {
+                    SharedDataGate("Bluetooth LE", onBack = { navController.popBackStack() }) {
+                        BleScreen(
+                            onBack = { navController.popBackStack() }
+                        )
                     }
-                )
-            }
+                }
 
-            composable<LocationPermissionRoute> {
-                // Екран містить маршрут дня — спільні локальні дані.
-                SharedDataGate("Геолокація та маршрут дня", onBack = { navController.popBackStack() }) {
-                    LocationPermissionScreen(
+                composable<StepCounterRoute> {
+                    SharedDataGate("Крокомір", onBack = { navController.popBackStack() }) {
+                        StepCounterScreen(
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+
+                composable<BubbleLevelRoute> {
+                    BubbleLevelScreen(
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable<HomeRoute> {
+                    val weatherViewModel: WeatherViewModel = hiltViewModel()
+
+                    val weatherState by weatherViewModel.uiState
+                        .collectAsStateWithLifecycle()
+
+                    val homeRecords by recordsViewModel.allRecords
+                        .collectAsStateWithLifecycle()
+
+                    HomeContent(
+                        // null — дані ще не підготовлено (показується стан підготовки).
+                        records = homeRecords.takeIf { dataAccess.ready },
+                        userName = displayName,
+                        weatherState = weatherState,
+                        onRefreshWeather = weatherViewModel::refresh,
+                        onOpenRecords = {
+                            navController.navigate(RecordsRoute)
+                        },
+                        onOpenLocationPermissions = {
+                            navController.navigate(LocationPermissionRoute)
+                        },
+                        onOpenBle = {
+                            navController.navigate(BleRoute)
+                        },
+                        onOpenStepCounter = {
+                            navController.navigate(StepCounterRoute)
+                        },
+                        onOpenBubbleLevel = {
+                            navController.navigate(BubbleLevelRoute)
+                        }
+                    )
+                }
+
+                composable<LocationPermissionRoute> {
+                    // Екран містить маршрут дня — спільні локальні дані.
+                    SharedDataGate("Геолокація та маршрут дня", onBack = { navController.popBackStack() }) {
+                        LocationPermissionScreen(
+                            ownerUserId = session.userId,
+                            onBack = {
+                                navController.popBackStack()
+                            }
+                        )
+                    }
+                }
+
+                composable<ObservationsMapRoute> {
+                    RecordsGate("Карта спостережень", recordsViewModel, navController) { viewModel ->
+                    val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
+                    ObservationsMapScreen(
+                        records = allRecords,
+                        onOpenDetails = { recordId ->
+                            navController.navigate(
+                                DetailsRoute(recordId)
+                            )
+                        },
                         onBack = {
                             navController.popBackStack()
                         }
                     )
-                }
-            }
-
-            composable<ObservationsMapRoute> {
-                RecordsGate("Карта спостережень", recordsViewModel, navController) { viewModel ->
-                val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
-                ObservationsMapScreen(
-                    records = allRecords,
-                    onOpenDetails = { recordId ->
-                        navController.navigate(
-                            DetailsRoute(recordId)
-                        )
-                    },
-                    onBack = {
-                        navController.popBackStack()
                     }
-                )
                 }
-            }
 
-            composable<RecordsRoute> {
-                RecordsGate("Журнал спостережень", recordsViewModel, null) { viewModel ->
-                val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
-                val addState by viewModel.addState.collectAsStateWithLifecycle()
-                val filteredRecords by viewModel.filteredRecords.collectAsStateWithLifecycle()
-                val selectedType by viewModel.selectedType.collectAsStateWithLifecycle()
-                val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-                RecordsContent(
-                    records = filteredRecords,
-                    selectedType = selectedType,
-                    searchQuery = searchQuery,
-                    onSelectType = viewModel::selectType,
-                    onSearchQueryChange = viewModel::updateSearchQuery,
-                    onClearSearch = viewModel::clearSearchQuery,
-                    onOpenDetails = {
-                        navController.navigate(DetailsRoute(it))
-                    },
-                    onAdd = viewModel::addRecord,
-                    addState = addState,
-                    onClearAddResult = viewModel::clearAddResult,
-                    isExporting = isExporting,
-                    onOpenMap = {
-                        navController.navigate(ObservationsMapRoute)
-                    },
-                    onExport = {
-                        viewModel.exportCsv(
-                            onReady = { uri ->
-                                val sendIntent = Intent(
-                                    Intent.ACTION_SEND
-                                ).apply {
-                                    type = "text/csv"
+                composable<RecordsRoute> {
+                    RecordsGate("Журнал спостережень", recordsViewModel, null) { viewModel ->
+                    val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
+                    val addState by viewModel.addState.collectAsStateWithLifecycle()
+                    val filteredRecords by viewModel.filteredRecords.collectAsStateWithLifecycle()
+                    val selectedType by viewModel.selectedType.collectAsStateWithLifecycle()
+                    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                    RecordsContent(
+                        records = filteredRecords,
+                        selectedType = selectedType,
+                        searchQuery = searchQuery,
+                        onSelectType = viewModel::selectType,
+                        onSearchQueryChange = viewModel::updateSearchQuery,
+                        onClearSearch = viewModel::clearSearchQuery,
+                        onOpenDetails = {
+                            navController.navigate(DetailsRoute(it))
+                        },
+                        onAdd = viewModel::addRecord,
+                        addState = addState,
+                        onClearAddResult = viewModel::clearAddResult,
+                        isExporting = isExporting,
+                        onOpenMap = {
+                            navController.navigate(ObservationsMapRoute)
+                        },
+                        onExport = {
+                            viewModel.exportCsv(
+                                onReady = { uri ->
+                                    val sendIntent = Intent(
+                                        Intent.ACTION_SEND
+                                    ).apply {
+                                        type = "text/csv"
 
-                                    putExtra(
-                                        Intent.EXTRA_STREAM,
-                                        uri
-                                    )
+                                        putExtra(
+                                            Intent.EXTRA_STREAM,
+                                            uri
+                                        )
 
-                                    clipData = ClipData.newRawUri(
-                                        "VetCare CSV",
-                                        uri
-                                    )
+                                        clipData = ClipData.newRawUri(
+                                            "VetCare CSV",
+                                            uri
+                                        )
 
-                                    addFlags(
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                    )
-                                }
-
-                                try {
-                                    val chooser = Intent.createChooser(
-                                        sendIntent,
-                                        "Поділитися журналом VetCare"
-                                    )
-
-                                    chooser.addFlags(
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                    )
-
-                                    context.startActivity(chooser)
-
-                                } catch (exception: ActivityNotFoundException) {
-                                    scope.launch {
-                                        snackbar.showSnackbar(
-                                            "Немає застосунку для передавання CSV"
+                                        addFlags(
+                                            Intent.FLAG_GRANT_READ_URI_PERMISSION
                                         )
                                     }
+
+                                    try {
+                                        val chooser = Intent.createChooser(
+                                            sendIntent,
+                                            "Поділитися журналом VetCare"
+                                        )
+
+                                        chooser.addFlags(
+                                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        )
+
+                                        context.startActivity(chooser)
+
+                                    } catch (exception: ActivityNotFoundException) {
+                                        scope.launch {
+                                            snackbar.showSnackbar(
+                                                "Немає застосунку для передавання CSV"
+                                            )
+                                        }
+                                    }
+                                },
+                                onError = { message ->
+                                    scope.launch {
+                                        snackbar.showSnackbar(message)
+                                    }
                                 }
-                            },
-                            onError = { message ->
-                                scope.launch {
-                                    snackbar.showSnackbar(message)
-                                }
-                            }
-                        )
-                    }
-                )
-                }
-            }
-
-            composable<StatisticsRoute> {
-                RecordsGate("Статистика", recordsViewModel, null) { viewModel ->
-                    val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
-                    StatisticsContent(allRecords)
-                }
-            }
-
-            composable<ProfileRoute> {
-                val profileViewModel: ProfileViewModel = hiltViewModel()
-                val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
-
-                ProfileContent(
-                    state = profileState,
-                    settings = userSettings,
-                    onRefresh = profileViewModel::refresh,
-                    onRoleChange = profileViewModel::setRole,
-                    onThemeModeChange = onThemeModeChange,
-                    logoutInProgress = logoutInProgress,
-                    onLogout = {
-                        showAbout = false
-                        // Навігацію очищає зміна SessionState.
-                        onLogout()
-                    }
-                )
-            }
-
-            composable<DetailsRoute> { entry ->
-                val id = entry.toRoute<DetailsRoute>().recordId
-                RecordsGate("Деталі запису", recordsViewModel, navController) { viewModel ->
-                val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
-
-                DetailsContent(
-                    record = allRecords.firstOrNull { it.id == id },
-                    onBack = {
-                        navController.popBackStack()
-                    },
-                    onShare = { record ->
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                "${record.petName}: ${record.type.title} — ${record.formattedValue()} ${record.type.unit}"
                             )
                         }
-                    },
-                    onDelete = {
-                        viewModel.deleteRecord(id) { deleted ->
-                            if (deleted != null) {
-                                // Закриваємо деталі лише якщо користувач
-                                // ще перебуває на екрані цього запису.
-                                val current = navController.currentBackStackEntry
-                                if (
-                                    current?.destination?.hasRoute<DetailsRoute>() == true &&
-                                    current.toRoute<DetailsRoute>().recordId == id
-                                ) {
-                                    navController.popBackStack()
-                                }
+                    )
+                    }
+                }
 
-                                scope.launch {
-                                    // Інакше Snackbar «Запис видалено» стає в чергу
-                                    // за поточним і дія «Скасувати» з'являється із запізненням.
-                                    snackbar.currentSnackbarData?.dismiss()
+                composable<StatisticsRoute> {
+                    RecordsGate("Статистика", recordsViewModel, null) { viewModel ->
+                        val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
+                        StatisticsContent(allRecords)
+                    }
+                }
 
-                                    val result = snackbar.showSnackbar(
-                                        message = "Запис видалено",
-                                        actionLabel = "Скасувати",
-                                        withDismissAction = true,
-                                        duration = SnackbarDuration.Long
-                                    )
+                composable<ProfileRoute> {
+                    val profileViewModel: ProfileViewModel = hiltViewModel()
+                    val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
 
+                    ProfileContent(
+                        state = profileState,
+                        settings = userSettings,
+                        onRefresh = profileViewModel::refresh,
+                        onRoleChange = profileViewModel::setRole,
+                        onThemeModeChange = onThemeModeChange,
+                        logoutInProgress = logoutInProgress,
+                        onLogout = {
+                            showAbout = false
+                            // Навігацію очищає зміна SessionState.
+                            onLogout()
+                        }
+                    )
+                }
+
+                composable<DetailsRoute> { entry ->
+                    val id = entry.toRoute<DetailsRoute>().recordId
+                    RecordsGate("Деталі запису", recordsViewModel, navController) { viewModel ->
+                    val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
+
+                    DetailsContent(
+                        record = allRecords.firstOrNull { it.id == id },
+                        onBack = {
+                            navController.popBackStack()
+                        },
+                        onShare = { record ->
+                            scope.launch {
+                                snackbar.showSnackbar(
+                                    "${record.petName}: ${record.type.title} — ${record.formattedValue()} ${record.type.unit}"
+                                )
+                            }
+                        },
+                        onDelete = {
+                            viewModel.deleteRecord(id) { deleted ->
+                                if (deleted != null) {
+                                    // Закриваємо деталі лише якщо користувач
+                                    // ще перебуває на екрані цього запису.
+                                    val current = navController.currentBackStackEntry
                                     if (
-                                        result ==
-                                        androidx.compose.material3.SnackbarResult.ActionPerformed
+                                        current?.destination?.hasRoute<DetailsRoute>() == true &&
+                                        current.toRoute<DetailsRoute>().recordId == id
                                     ) {
-                                        viewModel.restoreRecord(deleted)
+                                        navController.popBackStack()
+                                    }
+
+                                    scope.launch {
+                                        // Інакше Snackbar «Запис видалено» стає в чергу
+                                        // за поточним і дія «Скасувати» з'являється із запізненням.
+                                        snackbar.currentSnackbarData?.dismiss()
+
+                                        val result = snackbar.showSnackbar(
+                                            message = "Запис видалено",
+                                            actionLabel = "Скасувати",
+                                            withDismissAction = true,
+                                            duration = SnackbarDuration.Long
+                                        )
+
+                                        if (
+                                            result ==
+                                            androidx.compose.material3.SnackbarResult.ActionPerformed
+                                        ) {
+                                            viewModel.restoreRecord(deleted)
+                                        }
                                     }
                                 }
                             }
                         }
+                    )
                     }
-                )
                 }
             }
+        }
+    }
+
+    if (dataAccess.ready && claimState.unownedCount > 0) {
+        LegacyClaimDialog(
+            count = claimState.unownedCount,
+            username = session.user.username,
+            inProgress = claimState.inProgress,
+            onConfirm = localDataViewModel::confirmClaim,
+            onPostpone = localDataViewModel::postpone
+        )
+    }
+
+    claimState.message?.let { message ->
+        LaunchedEffect(message) {
+            snackbar.showSnackbar(message)
+            localDataViewModel.messageShown()
         }
     }
 

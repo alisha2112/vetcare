@@ -1,5 +1,7 @@
 package com.alisha2112.vetcare
 
+import com.alisha2112.vetcare.data.owner.SessionDataCleaner
+import javax.inject.Inject
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,8 +25,12 @@ class MainActivity : ComponentActivity() {
     // Activity-рівень: переживає поворот, відновлює сесію один раз.
     private val sessionViewModel: SessionViewModel by viewModels()
 
+    @Inject
+    lateinit var sessionDataCleaner: SessionDataCleaner
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sessionDataCleaner.start()
 
         enableEdgeToEdge()
 

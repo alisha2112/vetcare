@@ -1,7 +1,9 @@
 package com.alisha2112.vetcare.ble
 
 import com.alisha2112.vetcare.data.model.ObservationType
+import com.alisha2112.vetcare.data.owner.DataOwner
 import com.alisha2112.vetcare.data.repository.ObservationRepository
+import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
 import javax.inject.Inject
 
@@ -15,9 +17,18 @@ class BlePulseRecorder @Inject constructor(
     private val repository: ObservationRepository
 ) {
     private val mutex = Mutex()
+
+    // Стабільний ідентифікатор події для одного вимірювання:
+    // повтор після збою не створить дубль (UNIQUE client_event_id).
+    private var pendingEvent: Pair<Long, String>? = null
+
+    private fun eventIdFor(id: Long): String =
+        pendingEvent?.takeIf { it.first == id }?.second
+            ?: "ble-${UUID.randomUUID()}".also { pendingEvent = id to it }
     private var lastSavedMeasurementId: Long? = null
 
     suspend fun save(
+        owner: DataOwner,
         petName: String,
         pulse: Int?,
         deviceName: String?,
@@ -51,7 +62,9 @@ class BlePulseRecorder @Inject constructor(
                 ?: "невідомий BLE-пристрій"
 
             repository.addRecord(
+                owner = owner,
                 petName = name,
+                clientEventId = eventIdFor(measurementId),
                 type = ObservationType.PULSE,
                 value = pulse.toDouble(),
                 note = "Джерело: BLE ($source). " +

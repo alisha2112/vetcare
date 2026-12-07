@@ -20,6 +20,12 @@ import kotlinx.coroutines.sync.withLock
  *   досі активна. Тому застарілий refresh не відновить сесію після
  *   logout і не перезапише сесію іншого користувача.
  *
+ * - [operations] — локальні операції з даними акаунта виконуються під
+ *   орендою loginId; будь-який перехід, що завершує чи замінює сесію,
+ *   спершу закриває прийом операцій і дочікується розпочатих, а вже
+ *   потім публікує новий стан. Порядок захоплення: operations → lock
+ *   (ніколи навпаки); усередині оренди SessionManager і мережа не викликаються.
+ *
  * Сесія в пам'яті живе в singleton, тож поворот екрана чи згортання
  * її не завершують, а після завершення процесу незапам'ятована сесія зникає.
  */
@@ -32,6 +38,8 @@ class SessionManager @Inject constructor(
     private val persistMutex = Mutex()
 
     private var active: StoredSession? = null // guarded by lock
+
+    private val operations = SessionOperationGate()
 
     /** Збережену копію завершеної сесії не вдалося інвалідувати. Guarded by persistMutex. */
     private var cleanupPending = false
@@ -126,6 +134,21 @@ class SessionManager @Inject constructor(
         return cleared
     }
 
+    /**
+     * Виконує локальну операцію в межах сесії [loginId] користувача [userId].
+     * Logout/зміна акаунта не завершаться, доки [block] не закінчиться;
+     * якщо сесія вже завершується — [StaleSessionException].
+     */
+    suspend fun <T> withSessionLease(
+        loginId: String,
+        userId: Long,
+        block: suspend () -> T
+    ): T = operations.withLease(
+        loginId = loginId,
+        precondition = { synchronized(lock) { active?.loginId == loginId && active?.userId == userId } },
+        block = block
+    )
+
     /** Поточні дані для підпису запиту. Без I/O. */
     fun snapshot(): AuthSnapshot? = synchronized(lock) { active?.toSnapshot() }
 
@@ -175,6 +198,11 @@ class SessionManager @Inject constructor(
      * Сесію іншого входу не зачіпає.
      */
     suspend fun expireSession(loginId: String): Boolean {
+        if (synchronized(lock) { active?.loginId } != loginId) return false
+        // Нові операції цієї сесії відхиляються, розпочаті — завершуються.
+        operations.closeIf(loginId)
+        operations.awaitDrained()
+
         val expired = synchronized(lock) {
             if (active?.loginId == loginId) {
                 active = null
@@ -221,16 +249,27 @@ class SessionManager @Inject constructor(
             false
         }
 
-    private fun publish(session: StoredSession) = synchronized(lock) {
-        active = session
-        _state.value = session.toPublicState()
+    private suspend fun publish(session: StoredSession) {
+        drainOperations()
+        synchronized(lock) {
+            active = session
+            _state.value = session.toPublicState()
+        }
+        operations.open(session.loginId)
     }
 
-    private fun publishLoggedOut(reason: SessionState.Unauthenticated.Reason) =
+    private suspend fun publishLoggedOut(reason: SessionState.Unauthenticated.Reason) {
+        drainOperations()
         synchronized(lock) {
             active = null
             _state.value = SessionState.Unauthenticated(reason)
         }
+    }
+
+    private suspend fun drainOperations() {
+        operations.close()
+        operations.awaitDrained()
+    }
 
     private fun StoredSession.toPublicState() =
         SessionState.Authenticated(user = user, loginId = loginId, rememberMe = rememberMe)

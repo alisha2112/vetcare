@@ -7,6 +7,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -21,7 +24,10 @@ import java.time.LocalDate
 class DailyRouteStoreTest {
 
     private val context = createTestDataStoreContext()
-    private val store = DailyRouteStore(context)
+    private val store = DailyRouteStore(context, USER_A)
+    private val otherUser = DailyRouteStore(context, USER_B)
+    // Імітація маршруту попередньої версії (без власника).
+    private val legacy = DailyRouteStore(context, DailyRouteStore.LEGACY_ROUTE_KEY)
 
     private fun location(lat: Double, lon: Double, accuracy: Float = 3f) =
         Location("test").apply {
@@ -31,11 +37,17 @@ class DailyRouteStoreTest {
             time = System.currentTimeMillis()
         }
 
+    private fun clearAll() = runBlocking {
+        store.clearRoute()
+        otherUser.clearRoute()
+        legacy.clearRoute()
+    }
+
     @Before
-    fun setUp() = runBlocking { store.clearRoute() }
+    fun setUp() = clearAll()
 
     @After
-    fun tearDown() = runBlocking { store.clearRoute() }
+    fun tearDown() = clearAll()
 
     @Test
     fun emptyStoreHasNoRoute() = runBlocking {
@@ -92,10 +104,43 @@ class DailyRouteStoreTest {
         store.recordPoint(location(50.4501, 30.5234))
         store.recordPoint(location(50.4601, 30.5234))
 
-        val reopened = DailyRouteStore(context)
+        val reopened = DailyRouteStore(context, USER_A)
         assertEquals(2, reopened.route.first().getOrThrow()!!.points.size)
 
         reopened.clearRoute()
         assertNull(store.route.first().getOrThrow())
+    }
+
+    @Test
+    fun routesAreIsolatedPerAccount() = runBlocking {
+        store.recordPoint(location(50.4501, 30.5234))
+
+        assertNull(otherUser.route.first().getOrThrow())
+        otherUser.recordPoint(location(49.8397, 24.0297))
+        assertEquals(50.4501, store.route.first().getOrThrow()!!.currentLocation.latitude, 1e-9)
+    }
+
+    @Test
+    fun legacyRouteIsHiddenAndMovedOnlyByExplicitClaim() = runBlocking {
+        legacy.recordPoint(location(50.4501, 30.5234))
+
+        // Старий маршрут не видно жодному акаунту і не видаляється сам.
+        assertNull(store.route.first().getOrThrow())
+        assertNull(otherUser.route.first().getOrThrow())
+
+        // Акаунт із власним маршрутом не перезаписує його старим.
+        otherUser.recordPoint(location(49.8397, 24.0297))
+        assertFalse(otherUser.claimLegacyRoute())
+        assertNotNull(legacy.route.first().getOrThrow())
+
+        assertTrue(store.claimLegacyRoute())
+        assertEquals(50.4501, store.route.first().getOrThrow()!!.currentLocation.latitude, 1e-9)
+        assertNull(legacy.route.first().getOrThrow())
+        assertFalse(store.claimLegacyRoute())
+    }
+
+    private companion object {
+        const val USER_A = 101L
+        const val USER_B = 202L
     }
 }

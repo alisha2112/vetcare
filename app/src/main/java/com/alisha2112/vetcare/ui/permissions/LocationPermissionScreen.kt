@@ -43,6 +43,7 @@ import java.util.Locale
 
 @Composable
 fun LocationPermissionScreen(
+    ownerUserId: Long,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -52,8 +53,8 @@ fun LocationPermissionScreen(
         LocationReader(context.applicationContext)
     }
 
-    val routeStore = remember(context) {
-        DailyRouteStore(context.applicationContext)
+    val routeStore = remember(context, ownerUserId) {
+        DailyRouteStore(context.applicationContext, ownerUserId)
     }
 
     val permissionsState = rememberPermissionsState(

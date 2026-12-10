@@ -31,6 +31,9 @@
     <uses-permission
             android:name="android.permission.ACTIVITY_RECOGNITION" />
 
+    <!-- Сповіщення для Android 13+ -->
+    <uses-permission
+            android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Необов'язкові апаратні можливості -->
     <uses-feature
             android:name="android.hardware.bluetooth_le"
@@ -43,7 +46,9 @@
             android:required="false" />
     <application
         android:name=".VetCareApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -64,6 +69,21 @@
 
         </provider>
 
+        <!-- WorkManager ініціалізується з HiltWorkerFactory (Configuration.Provider) -->
+        <provider
+                android:name="androidx.startup.InitializationProvider"
+                android:authorities="${applicationId}.androidx-startup"
+                android:exported="false"
+                tools:node="merge">
+            <meta-data
+                    android:name="androidx.work.WorkManagerInitializer"
+                    android:value="androidx.startup"
+                    tools:node="remove" />
+        </provider>
+        <!-- Дії сповіщень: лише явні PendingIntent застосунку -->
+        <receiver
+                android:name=".notifications.FeedingActionReceiver"
+                android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

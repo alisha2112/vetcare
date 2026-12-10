@@ -1,5 +1,6 @@
 package com.alisha2112.vetcare.ui.map
 
+import com.alisha2112.vetcare.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,8 +47,7 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
-private const val MAP_STYLE_URL =
-    "https://tiles.openfreemap.org/styles/liberty"
+private val MAP_STYLE_URL = BuildConfig.MAP_STYLE_URL
 
 private const val ROUTE_SOURCE_ID = "vetcare-route-source"
 private const val POINTS_SOURCE_ID = "vetcare-points-source"

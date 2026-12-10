@@ -1,10 +1,20 @@
-﻿plugins {
+﻿import java.util.Properties
+
+plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
 }
+
+// Локальні параметри підпису release (не в Git). Без файлу — unsigned release.
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) keystorePropertiesFile.inputStream().use(::load)
+}
+val hasReleaseSigning = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    .all { !keystoreProperties.getProperty(it).isNullOrBlank() }
 
 android {
     namespace = "com.alisha2112.vetcare"
@@ -22,12 +32,37 @@ android {
 
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
+
+        // Публічні адреси навчальних API (не секрети: значення BuildConfig видно в APK).
+        buildConfigField("String", "AUTH_BASE_URL", "\"https://dummyjson.com/\"")
+        buildConfigField("String", "WEATHER_BASE_URL", "\"https://api.open-meteo.com/\"")
+        buildConfigField("String", "MAP_STYLE_URL", "\"https://tiles.openfreemap.org/styles/liberty\"")
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "BUILD_LABEL", "\"debug\"")
+        }
         release {
+            buildConfigField("String", "BUILD_LABEL", "\"release\"")
+            // R8: мінімізація та оптимізація коду; стандартні правила + src/main/keepRules.
             optimization {
-                enable = false
+                enable = true
+            }
+            isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }
@@ -39,6 +74,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // JSON-схеми Room доступні MigrationTestHelper в інструментальних тестах.
@@ -101,6 +137,12 @@ dependencies {
 
     // DataStore — налаштування та кеш
     implementation(libs.androidx.datastore.preferences)
+
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.hilt.work)
+    ksp(libs.androidx.hilt.compiler)
+    androidTestImplementation(libs.androidx.work.testing)
 
     // Retrofit, OkHttp та JSON
     implementation(libs.retrofit)

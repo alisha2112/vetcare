@@ -7,7 +7,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.alisha2112.vetcare.data.local.DatabaseMigrations
 import com.alisha2112.vetcare.data.local.ObservationDao
 import com.alisha2112.vetcare.data.local.VetCareDatabase
-import com.alisha2112.vetcare.data.model.ObservationType
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -19,21 +18,25 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
+    const val DATABASE_NAME = "vetcare.db"
+
+    // Автоматичні демонстраційні записи більше не створюються:
+    // нові записи з'являються лише від авторизованого власника.
     @Provides
     @Singleton
     fun provideDatabase(
         @ApplicationContext context: Context
-    ): VetCareDatabase =
+    ): VetCareDatabase = buildDatabase(context, DATABASE_NAME)
+
+    /** Єдина конфігурація бази (також для тестів з окремим [name]). */
+    fun buildDatabase(context: Context, name: String): VetCareDatabase =
         Room.databaseBuilder(
             context,
             VetCareDatabase::class.java,
-            "vetcare.db"
+            name
         )
-            .addMigrations(
-                DatabaseMigrations.MIGRATION_1_2,
-                DatabaseMigrations.MIGRATION_2_3
-            )
-            .addCallback(SeedObservationsCallback())
+            .addMigrations(*DatabaseMigrations.ALL)
+            .addCallback(SecureDeleteCallback)
             .build()
 
     @Provides
@@ -42,43 +45,12 @@ object DatabaseModule {
     ): ObservationDao = database.observationDao()
 }
 
-private class SeedObservationsCallback :
-    RoomDatabase.Callback() {
-
-    override fun onCreate(db: SupportSQLiteDatabase) {
-        super.onCreate(db)
-
-        val examples = listOf(
-            arrayOf<Any>(
-                4L, "Луна",
-                ObservationType.SLEEP.name,
-                8.0, "Спокійний сон", "22.10.2026"
-            ),
-            arrayOf<Any>(
-                3L, "Рекс",
-                ObservationType.PULSE.name,
-                86.0, "Після відпочинку", "22.10.2026"
-            ),
-            arrayOf<Any>(
-                2L, "Луна",
-                ObservationType.FEEDING.name,
-                120.0, "Ранкова порція", "22.10.2026"
-            ),
-            arrayOf<Any>(
-                1L, "Рекс",
-                ObservationType.TEMPERATURE.name,
-                38.5, "Планове спостереження", "22.10.2026"
-            )
-        )
-
-        val sql = """
-            INSERT INTO observations
-            (id, pet_name, type, value, note, recorded_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """.trimIndent()
-
-        examples.forEach { args ->
-            db.execSQL(sql, args)
-        }
+/**
+ * Звільнені сторінки SQLite перезаписуються нулями, щоб старий
+ * відкритий текст приміток не залишався у вільних сторінках файлу.
+ */
+object SecureDeleteCallback : RoomDatabase.Callback() {
+    override fun onOpen(db: SupportSQLiteDatabase) {
+        db.query("PRAGMA secure_delete = ON").use { it.moveToFirst() }
     }
 }

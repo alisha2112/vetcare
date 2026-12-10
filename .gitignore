@@ -17,3 +17,13 @@ local.properties
 /.idea/
 # Google Maps API key (local only)
 /secrets.properties
+
+# Підпис release та локальні секрети (ніколи не комітити)
+/keystore.properties
+keystore.properties
+*.jks
+*.keystore
+/secrets.local.properties
+
+# Експорт CSV у корені репозиторію (видалити з індексу вручну: git rm --cached vetcare_observations.csv)
+/vetcare_observations.csv

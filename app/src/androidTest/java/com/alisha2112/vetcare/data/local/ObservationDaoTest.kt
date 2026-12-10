@@ -1,16 +1,16 @@
 package com.alisha2112.vetcare.data.local
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.alisha2112.vetcare.data.repository.RoomObservationRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,15 +23,10 @@ class ObservationDaoTest {
 
     @Before
     fun setUp() {
-        val context =
-            InstrumentationRegistry.getInstrumentation()
-                .targetContext
-
         database = Room.inMemoryDatabaseBuilder(
-            context,
+            InstrumentationRegistry.getInstrumentation().targetContext,
             VetCareDatabase::class.java
         ).build()
-
         dao = database.observationDao()
     }
 
@@ -40,150 +35,77 @@ class ObservationDaoTest {
         database.close()
     }
 
-    private fun observation(
-        petName: String,
-        type: String,
-        note: String
-    ): ObservationEntity =
-        ObservationEntity(
-            petName = petName,
-            type = type,
-            value = 8.0,
-            note = note,
-            recordedAt = "29.10.2026"
-        )
+    private fun entity(
+        owner: Long?,
+        type: String = "PULSE",
+        note: String = "v1:test",
+        eventId: String? = null
+    ) = ObservationEntity(
+        petName = "Рекс",
+        type = type,
+        value = 1.0,
+        note = note,
+        recordedAt = "01.11.2026",
+        ownerId = owner,
+        noteEncrypted = owner != null,
+        clientEventId = eventId
+    )
 
     @Test
-    fun insertAndObserveAllReturnsNewestFirst() = runBlocking {
-        dao.insert(
-            observation(
-                "Луна",
-                "SLEEP",
-                "Спокійний сон"
-            )
-        )
+    fun ownerQueriesAreIsolatedNewestFirstAndHideUnowned() = runBlocking {
+        val a1 = dao.insert(entity(1L, "PULSE"))
+        val a2 = dao.insert(entity(1L, "FEEDING"))
+        val b1 = dao.insert(entity(2L, "PULSE"))
+        dao.insert(entity(null, "PULSE"))
 
-        dao.insert(
-            observation(
-                "Рекс",
-                "PULSE",
-                "Після відпочинку"
-            )
-        )
+        assertEquals(listOf(a2, a1), dao.observeByOwner(1L).first().map { it.id })
+        assertEquals(listOf(a1), dao.observeByOwner(1L, "PULSE").first().map { it.id })
+        assertEquals(listOf(b1), dao.observeByOwner(2L).first().map { it.id })
 
-        val records = dao.observeAll().first()
-
-        assertEquals(2, records.size)
-        assertEquals("Рекс", records[0].petName)
-        assertEquals("Луна", records[1].petName)
+        assertNull(dao.findById(b1, ownerId = 1L))
+        assertEquals(0, dao.deleteById(b1, ownerId = 1L))
+        assertEquals(1, dao.deleteById(b1, ownerId = 2L))
     }
 
     @Test
-    fun filterByTypeReturnsOnlyMatchingRecords() = runBlocking {
-        dao.insert(
-            observation("Луна", "SLEEP", "Сон")
-        )
-        dao.insert(
-            observation("Рекс", "PULSE", "Пульс")
-        )
-        dao.insert(
-            observation("Боня", "SLEEP", "Відпочинок")
-        )
+    fun claimBindsOnlyUnownedRows() = runBlocking {
+        dao.insert(entity(2L))
+        dao.insert(entity(null))
+        dao.insert(entity(null))
 
-        val result = dao.observeByType("SLEEP").first()
-
-        assertEquals(2, result.size)
-        assertTrue(result.all { it.type == "SLEEP" })
+        assertEquals(2, dao.countUnowned())
+        assertEquals(2, dao.claimUnowned(1L))
+        assertEquals(0, dao.countUnowned())
+        // Повторне перенесення нічого не змінює; запис власника 2 не переприв'язано.
+        assertEquals(0, dao.claimUnowned(3L))
+        assertEquals(1, dao.observeByOwner(2L).first().size)
+        assertEquals(2, dao.observeByOwner(1L).first().size)
     }
 
     @Test
-    fun noteSearchUsesSqlLike() = runBlocking {
-        dao.insert(
-            observation(
-                "Луна",
-                "SLEEP",
-                "Спокійний сон"
-            )
-        )
-
-        dao.insert(
-            observation(
-                "Рекс",
-                "PULSE",
-                "Після відпочинку"
-            )
-        )
-
-        val result =
-            dao.observeByNote("відпоч").first()
-
-        assertEquals(1, result.size)
-        assertEquals("Рекс", result.single().petName)
+    fun clientEventIdIsUniqueButNullable() = runBlocking {
+        dao.insert(entity(1L, eventId = "evt-1"))
+        dao.insert(entity(1L, eventId = null))
+        dao.insert(entity(null, eventId = null))
+        try {
+            dao.insert(entity(2L, eventId = "evt-1"))
+            fail("Очікувалось порушення UNIQUE")
+        } catch (expected: SQLiteConstraintException) {
+            // очікувано
+        }
+        assertEquals(1L, dao.findByClientEventId("evt-1")!!.ownerId)
     }
 
     @Test
-    fun combinedTypeAndNoteFilterWorks() = runBlocking {
-        dao.insert(
-            observation(
-                "Луна",
-                "SLEEP",
-                "Після відпочинку"
-            )
-        )
+    fun conditionalEncryptionUpdateIsAppliedOnce() = runBlocking {
+        val id = dao.insert(entity(null, note = "Відкрита примітка"))
 
-        dao.insert(
-            observation(
-                "Рекс",
-                "PULSE",
-                "Після відпочинку"
-            )
-        )
-
-        dao.insert(
-            observation(
-                "Боня",
-                "PULSE",
-                "Планове вимірювання"
-            )
-        )
-
-        val result = dao.observeFiltered(
-            type = "PULSE",
-            query = "відпоч"
-        ).first()
-
-        assertEquals(1, result.size)
-        assertEquals("Рекс", result.single().petName)
-    }
-
-    @Test
-    fun deleteAndRestoreRecordPreservesId() = runBlocking {
-        val id = dao.insert(
-            observation(
-                "Луна",
-                "TEMPERATURE",
-                "Планове спостереження"
-            )
-        )
-
-        val repository = RoomObservationRepository(
-            dao = dao,
-            database = database
-        )
-
-        val deleted = repository.deleteRecord(id)
-
-        assertNotNull(deleted)
-        assertNull(dao.findById(id))
-
-        repository.restoreRecord(
-            requireNotNull(deleted)
-        )
-
-        val restored = dao.findById(id)
-
-        assertNotNull(restored)
-        assertEquals(id, restored?.id)
-        assertEquals("Луна", restored?.petName)
+        assertEquals(1, dao.countPlainNotes())
+        assertEquals(0, dao.markNoteEncrypted(id, "Інший текст", "v1:x"))
+        assertEquals(1, dao.markNoteEncrypted(id, "Відкрита примітка", "v1:first"))
+        // Повтор не шифрує вдруге.
+        assertEquals(0, dao.markNoteEncrypted(id, "Відкрита примітка", "v1:second"))
+        assertEquals(0, dao.countPlainNotes())
+        assertTrue(dao.findPlainNotes(0L, 10).isEmpty())
     }
 }

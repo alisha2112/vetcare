@@ -1,6 +1,9 @@
 
 package com.alisha2112.vetcare.ui.ble
 
+import com.alisha2112.vetcare.data.owner.DataAccessDeniedException
+import com.alisha2112.vetcare.data.owner.DataAccessGuard
+import com.alisha2112.vetcare.data.owner.DataOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.alisha2112.vetcare.ble.BleDevice
@@ -39,8 +42,13 @@ data class BleSaveUiState(
 class BleViewModel @Inject constructor(
     private val bleManager: BleManager,
     private val gattClient: BleGattClient,
-    private val pulseRecorder: BlePulseRecorder
+    private val pulseRecorder: BlePulseRecorder,
+    accessGuard: DataAccessGuard
 ) : ViewModel() {
+
+    // Власник даних, захоплений при створенні (ViewModel живе в межах одного входу).
+    private val owner: DataOwner? = accessGuard.current()
+
 
     // Стани сканування та GATT-підключення
     private val _uiState = MutableStateFlow(BleScanUiState())
@@ -172,6 +180,7 @@ class BleViewModel @Inject constructor(
             try {
                 when (
                     val result = pulseRecorder.save(
+                        owner = owner ?: throw DataAccessDeniedException(),
                         petName = petName,
                         pulse = current.heartRate,
                         deviceName = current.deviceName,

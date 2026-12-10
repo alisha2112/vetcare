@@ -22,13 +22,27 @@ data class DailyRoute(
     val currentLocation: Location
 )
 
-class DailyRouteStore(context: Context) {
+/**
+ * Маршрут дня окремо для кожного облікового запису (ключ за userId).
+ * Маршрут, записаний до впровадження акаунтів (ключ `route_json`),
+ * не показується жодному акаунту й не видаляється автоматично:
+ * його можна лише явно перенести разом зі старими записами журналу.
+ */
+class DailyRouteStore internal constructor(
+    context: Context,
+    routeKeyName: String
+) {
+    constructor(context: Context, userId: Long) :
+            this(context, "route_json_user_$userId")
 
     private val dataStore =
         context.applicationContext.dailyRouteDataStore
 
     private val routeKey =
-        stringPreferencesKey("route_json")
+        stringPreferencesKey(routeKeyName)
+
+    private val legacyRouteKey =
+        stringPreferencesKey(LEGACY_ROUTE_KEY)
 
     val route: Flow<Result<DailyRoute?>> =
         dataStore.data.map { preferences ->
@@ -95,6 +109,29 @@ class DailyRouteStore(context: Context) {
         dataStore.edit { preferences ->
             preferences.remove(routeKey)
         }
+    }
+
+    /**
+     * Переносить старий маршрут без власника до цього акаунта,
+     * лише якщо в акаунта ще немає власного маршруту.
+     * @return true, якщо маршрут перенесено.
+     */
+    suspend fun claimLegacyRoute(): Boolean {
+        var moved = false
+        dataStore.edit { preferences ->
+            val legacy = preferences[legacyRouteKey]
+            if (legacy != null && preferences[routeKey] == null) {
+                preferences[routeKey] = legacy
+                preferences.remove(legacyRouteKey)
+                moved = true
+            }
+        }
+        return moved
+    }
+
+    internal companion object {
+        /** Ключ маршруту до впровадження облікових записів. */
+        const val LEGACY_ROUTE_KEY = "route_json"
     }
 
     private fun encodeLocation(

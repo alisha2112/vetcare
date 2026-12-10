@@ -28,8 +28,13 @@ data class VetObservation(
     val recordedAt: String,
     val latitude: Double? = null,
     val longitude: Double? = null,
-    val photoPath: String? = null
+    val photoPath: String? = null,
+    /** false — примітку не вдалося розшифрувати; [note] містить заглушку. */
+    val noteAvailable: Boolean = true
 )
+
+const val UNAVAILABLE_NOTE = "Примітка недоступна"
+
 
 /** Значення для відображення: кроки показуються цілим числом. */
 fun VetObservation.formattedValue(): String = when (type) {

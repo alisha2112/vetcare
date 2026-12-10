@@ -4,7 +4,11 @@ import com.alisha2112.vetcare.data.local.ObservationEntity
 import com.alisha2112.vetcare.data.model.ObservationType
 import com.alisha2112.vetcare.data.model.VetObservation
 
-fun ObservationEntity.toModel(): VetObservation =
+/** [note] — вже розшифрований текст (за замовчуванням — значення стовпця). */
+fun ObservationEntity.toModel(
+    note: String = this.note,
+    noteAvailable: Boolean = true
+): VetObservation =
     VetObservation(
         id = id,
         petName = petName,
@@ -14,7 +18,8 @@ fun ObservationEntity.toModel(): VetObservation =
         recordedAt = recordedAt,
         latitude = latitude,
         longitude = longitude,
-        photoPath = photoPath
+        photoPath = photoPath,
+        noteAvailable = noteAvailable
     )
 
 fun VetObservation.toEntity(): ObservationEntity =

@@ -65,6 +65,15 @@ class StepCountRecorderTest {
             return records.size.toLong()
         }
 
+        override suspend fun updateRecord(
+            owner: DataOwner,
+            id: Long,
+            petName: String,
+            type: ObservationType,
+            value: Double,
+            note: String?
+        ) = false
+
         override suspend fun deleteRecord(owner: DataOwner, id: Long): VetObservation? = null
 
         override suspend fun restoreRecord(owner: DataOwner, record: VetObservation) = false

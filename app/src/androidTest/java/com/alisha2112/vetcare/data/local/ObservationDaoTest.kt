@@ -97,6 +97,39 @@ class ObservationDaoTest {
     }
 
     @Test
+    fun updateChangesOnlyEditableFieldsOfOwnRecord() = runBlocking {
+        val original = entity(1L, eventId = "evt-edit").copy(
+            latitude = 49.84, longitude = 24.03, photoPath = "observation_photos/p.jpg"
+        )
+        val id = dao.insert(original)
+
+        val updated = dao.updateEditable(
+            id = id, ownerId = 1L, petName = "Луна", type = "TEMPERATURE",
+            value = 38.5, note = "v1:new", noteEncrypted = true
+        )
+
+        assertEquals(1, updated)
+        assertEquals(
+            original.copy(
+                id = id, petName = "Луна", type = "TEMPERATURE", value = 38.5, note = "v1:new"
+            ),
+            dao.findById(id, 1L)
+        )
+        // Редагування не створює новий рядок.
+        assertEquals(1, dao.observeByOwner(1L).first().size)
+    }
+
+    @Test
+    fun updateOfForeignOrMissingRecordChangesNothing() = runBlocking {
+        val id = dao.insert(entity(2L))
+        val before = dao.findById(id, 2L)
+
+        assertEquals(0, dao.updateEditable(id, 1L, "Чужий", "PULSE", 2.0, "v1:x", true))
+        assertEquals(0, dao.updateEditable(id + 100, 2L, "Немає", "PULSE", 2.0, "v1:x", true))
+        assertEquals(before, dao.findById(id, 2L))
+    }
+
+    @Test
     fun conditionalEncryptionUpdateIsAppliedOnce() = runBlocking {
         val id = dao.insert(entity(null, note = "Відкрита примітка"))
 

@@ -509,9 +509,18 @@ private fun AuthenticatedApp(
                     val id = entry.toRoute<DetailsRoute>().recordId
                     RecordsGate("Деталі запису", recordsViewModel, navController) { viewModel ->
                     val allRecords by viewModel.allRecords.collectAsStateWithLifecycle()
+                    val editState by viewModel.editState.collectAsStateWithLifecycle()
 
                     DetailsContent(
                         record = allRecords.firstOrNull { it.id == id },
+                        editState = editState,
+                        onEdit = { record, petName, type, value, note ->
+                            viewModel.updateRecord(record.id, petName, type, value, note)
+                        },
+                        onClearEditResult = viewModel::clearEditResult,
+                        onEdited = {
+                            scope.launch { snackbar.showSnackbar("Зміни збережено") }
+                        },
                         onBack = {
                             navController.popBackStack()
                         },
@@ -1297,15 +1306,10 @@ private fun AddObservationDialog(
         selectedTypeName
     )
 
-    val numeric = value
-        .replace(',', '.')
-        .toDoubleOrNull()
+    val numeric = parseObservationValue(value)
 
     val valid =
-        petName.isNotBlank() &&
-                numeric != null &&
-                numeric.isFinite() &&
-                numeric > 0
+        petName.isNotBlank() && numeric != null
 
     val saving =
         addState.isSaving || addState.saved
@@ -1366,57 +1370,15 @@ private fun AddObservationDialog(
                     verticalArrangement =
                         Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
-                        value = petName,
-                        onValueChange = {
-                            petName = it
-                        },
-                        label = {
-                            Text("Кличка тварини")
-                        },
-                        singleLine = true
-                    )
-
-                    Text("Тип спостереження")
-
-                    ObservationType.entries.filter {
-                        it.manualEntry
-                    }.forEach {
-                            option ->
-
-                        FilterChip(
-                            selected = type == option,
-                            onClick = {
-                                selectedTypeName =
-                                    option.name
-                            },
-                            label = {
-                                Text(option.title)
-                            }
-                        )
-                    }
-
-                    OutlinedTextField(
+                    ObservationCoreFields(
+                        petName = petName,
+                        onPetNameChange = { petName = it },
+                        type = type,
+                        onTypeChange = { selectedTypeName = it.name },
                         value = value,
-                        onValueChange = {
-                            value = it
-                        },
-                        label = {
-                            Text(
-                                "Значення (${type.unit})"
-                            )
-                        },
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = note,
-                        onValueChange = {
-                            note = it
-                        },
-                        label = {
-                            Text("Примітка")
-                        }
+                        onValueChange = { value = it },
+                        note = note,
+                        onNoteChange = { note = it }
                     )
 
                     // Наявна геолокація.
@@ -1517,15 +1479,181 @@ private fun AddObservationDialog(
     )
 }
 
+/** Додатне скінченне число (кома або крапка) або null. */
+private fun parseObservationValue(text: String): Double? =
+    text.trim()
+        .replace(',', '.')
+        .toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it > 0 }
+
+/**
+ * Спільні поля форми створення та редагування спостереження.
+ * [typeAndValueEditable] = false — для апаратних записів (кроки).
+ */
+@Composable
+private fun ObservationCoreFields(
+    petName: String,
+    onPetNameChange: (String) -> Unit,
+    type: ObservationType,
+    onTypeChange: (ObservationType) -> Unit,
+    value: String,
+    onValueChange: (String) -> Unit,
+    note: String,
+    onNoteChange: (String) -> Unit,
+    typeAndValueEditable: Boolean = true,
+    noteEditable: Boolean = true,
+    noteHint: String? = null
+) {
+    OutlinedTextField(
+        value = petName,
+        onValueChange = onPetNameChange,
+        label = { Text("Кличка тварини") },
+        singleLine = true
+    )
+
+    Text("Тип спостереження")
+
+    val options = if (typeAndValueEditable) {
+        ObservationType.entries.filter { it.manualEntry }
+    } else {
+        listOf(type)
+    }
+    options.forEach { option ->
+        FilterChip(
+            selected = type == option,
+            onClick = { onTypeChange(option) },
+            enabled = typeAndValueEditable,
+            label = { Text(option.title) }
+        )
+    }
+
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text("Значення (${type.unit})") },
+        enabled = typeAndValueEditable,
+        singleLine = true
+    )
+
+    OutlinedTextField(
+        value = note,
+        onValueChange = onNoteChange,
+        label = { Text("Примітка") },
+        enabled = noteEditable,
+        supportingText = noteHint?.let { hint -> { Text(hint) } }
+    )
+}
+
+@Composable
+private fun EditObservationDialog(
+    record: VetObservation,
+    editState: AddObservationUiState,
+    onDismiss: () -> Unit,
+    onSave: (String, ObservationType, Double, String?) -> Unit
+) {
+    var petName by rememberSaveable(record.id) { mutableStateOf(record.petName) }
+    var selectedTypeName by rememberSaveable(record.id) { mutableStateOf(record.type.name) }
+    var value by rememberSaveable(record.id) { mutableStateOf(record.formattedValue()) }
+    var note by rememberSaveable(record.id) {
+        mutableStateOf(if (record.noteAvailable) record.note else "")
+    }
+
+    val type = ObservationType.valueOf(selectedTypeName)
+    val manualRecord = record.type.manualEntry
+    val numeric = if (manualRecord) parseObservationValue(value) else record.value
+    val valid = petName.isNotBlank() && numeric != null
+    val saving = editState.isSaving || editState.saved
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Редагування запису") },
+        text = {
+            if (saving) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator()
+                    Text("Збереження змін...")
+                }
+            } else {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ObservationCoreFields(
+                        petName = petName,
+                        onPetNameChange = { petName = it },
+                        type = type,
+                        onTypeChange = { selectedTypeName = it.name },
+                        value = value,
+                        onValueChange = { value = it },
+                        note = note,
+                        onNoteChange = { note = it },
+                        typeAndValueEditable = manualRecord,
+                        noteEditable = record.noteAvailable,
+                        noteHint = if (record.noteAvailable) null
+                        else "Примітка недоступна і залишиться без змін"
+                    )
+
+                    Text(
+                        text = "Дата, місцезнаходження та фото не змінюються.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    editState.error?.let { message ->
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (valid && !saving && numeric != null) {
+                        // Недоступну примітку не передаємо — у базі лишиться шифротекст.
+                        onSave(petName, type, numeric, note.takeIf { record.noteAvailable })
+                    }
+                },
+                enabled = valid && !saving
+            ) {
+                Text(if (saving) "Збереження..." else "Зберегти")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) {
+                Text("Скасувати")
+            }
+        }
+    )
+}
+
 @Composable
 private fun DetailsContent(
     record: VetObservation?,
     onBack: () -> Unit,
     onShare: (VetObservation) -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    editState: AddObservationUiState,
+    onEdit: (VetObservation, String, ObservationType, Double, String?) -> Unit,
+    onClearEditResult: () -> Unit,
+    onEdited: () -> Unit
 ) {
     var confirmDelete by rememberSaveable {
         mutableStateOf(false)
+    }
+    var showEdit by rememberSaveable {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(editState.saved) {
+        if (editState.saved) {
+            showEdit = false
+            onClearEditResult()
+            onEdited()
+        }
     }
 
     Column(
@@ -1617,6 +1745,16 @@ private fun DetailsContent(
             }
 
             Button(
+                onClick = {
+                    onClearEditResult()
+                    showEdit = true
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Редагувати")
+            }
+
+            Button(
                 onClick = { onShare(record) },
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1630,6 +1768,20 @@ private fun DetailsContent(
                 Text("Видалити запис")
             }
         }
+    }
+
+    if (showEdit && record != null) {
+        EditObservationDialog(
+            record = record,
+            editState = editState,
+            onDismiss = {
+                showEdit = false
+                onClearEditResult()
+            },
+            onSave = { petName, type, value, note ->
+                onEdit(record, petName, type, value, note)
+            }
+        )
     }
 
     if (confirmDelete) {

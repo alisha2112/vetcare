@@ -137,6 +137,77 @@ class RoomObservationRepository @Inject constructor(
         }
     }
 
+    override suspend fun updateRecord(
+        owner: DataOwner,
+        id: Long,
+        petName: String,
+        type: ObservationType,
+        value: Double,
+        note: String?
+    ): Boolean {
+        require(petName.isNotBlank() && value.isFinite() && value > 0) {
+            "Перевірте введені дані"
+        }
+        requireActive(owner)
+
+        // Читання, перевірки та оновлення — в одній транзакції під орендою сесії:
+        // паралельна міграція шифрування чи видалення не змішаються з редагуванням.
+        return writeAs(owner) {
+            val existing = dao.findById(id, owner.userId) ?: return@writeAs false
+
+            // Тип/значення апаратних записів (кроки) вручну не змінюються.
+            val existingType = ObservationType.entries.firstOrNull { it.name == existing.type }
+            val hardwareRecord = existingType?.manualEntry == false
+            require(
+                if (hardwareRecord) type == existingType && value == existing.value
+                else type.manualEntry
+            ) {
+                "Цей тип або значення не можна змінити вручну"
+            }
+
+            val (storedNote, encrypted) = resolveNote(existing, note)
+
+            dao.updateEditable(
+                id = id,
+                ownerId = owner.userId,
+                petName = petName.trim(),
+                type = type.name,
+                value = value,
+                note = storedNote,
+                noteEncrypted = encrypted
+            ) == 1
+        }
+    }
+
+    /**
+     * Нова примітка шифрується лише якщо текст справді змінився.
+     * Інакше (null, той самий текст або недоступна для розшифрування
+     * примітка) зберігається наявне значення без перешифрування.
+     */
+    private fun resolveNote(existing: ObservationEntity, note: String?): Pair<String, Boolean> {
+        val unchanged = existing.note to existing.noteEncrypted
+        val newText = note?.trim() ?: return unchanged
+
+        val currentText = if (existing.noteEncrypted) {
+            try {
+                cipher.decrypt(existing.note)
+            } catch (exception: Exception) {
+                // Недоступну примітку не перезаписуємо випадково.
+                return unchanged
+            }
+        } else {
+            existing.note
+        }
+        if (currentText.trim() == newText) return unchanged
+
+        val cipherText = try {
+            cipher.encrypt(newText)
+        } catch (exception: TokenCipherException) {
+            throw NoteEncryptionException(exception)
+        }
+        return cipherText to true
+    }
+
     override suspend fun deleteRecord(
         owner: DataOwner,
         id: Long

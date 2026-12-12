@@ -44,6 +44,25 @@ class LoginAndRegisterViewModelTest {
         assertEquals("Паролі не збігаються", bad.confirmPassword)
     }
 
+    @Test
+    fun registrationRequiresAllFieldsAndMinimumPasswordLength() {
+        // Порожня форма: кожне поле має власне повідомлення.
+        val empty = validateRegistration("", "", "", "   ", "", "")
+        assertFalse(empty.isValid)
+        assertEquals("Введіть ім'я", empty.firstName)
+        assertEquals("Введіть прізвище", empty.lastName)
+        assertEquals("Введіть логін", empty.username)
+        assertEquals("Введіть email", empty.email)
+        assertEquals("Введіть пароль", empty.password)
+        assertEquals("Підтвердьте пароль", empty.confirmPassword)
+
+        // Короткий пароль (5 символів) відхиляється навіть при збігу підтвердження.
+        val short = validateRegistration("Іван", "Петренко", "ivan", "ivan@vet.ua", "12345", "12345")
+        assertEquals("Пароль має містити щонайменше 6 символів", short.password)
+        assertNull(short.confirmPassword)
+        assertFalse(short.isValid)
+    }
+
     // ---------- LoginViewModel ----------
 
     @Test

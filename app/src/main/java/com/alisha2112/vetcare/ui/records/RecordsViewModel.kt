@@ -191,6 +191,74 @@ class RecordsViewModel @Inject constructor(
         }
     }
 
+    private val _editState = MutableStateFlow(AddObservationUiState())
+
+    /** Стан редагування: окремий від створення, щоб діалоги не впливали один на одного. */
+    val editState = _editState.asStateFlow()
+
+    fun clearEditResult() {
+        if (!_editState.value.isSaving) {
+            _editState.value = AddObservationUiState()
+        }
+    }
+
+    /**
+     * Зберігає зміни запису [id]. [note] = null — примітку не змінювати.
+     * Повторні натискання під час збереження ігноруються; сповіщення
+     * про пороги не надсилаються повторно (редагування не є новою подією).
+     */
+    fun updateRecord(
+        id: Long,
+        petName: String,
+        type: ObservationType,
+        value: Double,
+        note: String?
+    ) {
+        if (_editState.value.isSaving || _editState.value.saved) return
+
+        if (petName.isBlank() || !value.isFinite() || value <= 0) {
+            _editState.value = AddObservationUiState(error = "Перевірте введені дані")
+            return
+        }
+
+        val currentOwner = owner
+        if (currentOwner == null) {
+            _editState.value = AddObservationUiState(error = NO_ACCESS)
+            return
+        }
+
+        _editState.value = AddObservationUiState(isSaving = true)
+
+        viewModelScope.launch {
+            _editState.value = try {
+                val updated = repository.updateRecord(
+                    owner = currentOwner,
+                    id = id,
+                    petName = petName,
+                    type = type,
+                    value = value,
+                    note = note
+                )
+                if (updated) {
+                    AddObservationUiState(saved = true)
+                } else {
+                    AddObservationUiState(error = "Запис не знайдено або видалено")
+                }
+            } catch (exception: CancellationException) {
+                _editState.value = AddObservationUiState()
+                throw exception
+            } catch (exception: DataAccessDeniedException) {
+                AddObservationUiState(error = NO_ACCESS)
+            } catch (exception: IllegalArgumentException) {
+                AddObservationUiState(error = "Перевірте введені дані")
+            } catch (exception: Exception) {
+                AddObservationUiState(
+                    error = "Не вдалося зберегти зміни. Спробуйте ще раз."
+                )
+            }
+        }
+    }
+
     fun deleteRecord(
         id: Long,
         onDeleted: (VetObservation?) -> Unit

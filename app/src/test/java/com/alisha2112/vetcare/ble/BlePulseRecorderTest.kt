@@ -69,6 +69,15 @@ class BlePulseRecorderTest {
             return records.size.toLong()
         }
 
+        override suspend fun updateRecord(
+            owner: DataOwner,
+            id: Long,
+            petName: String,
+            type: ObservationType,
+            value: Double,
+            note: String?
+        ) = false
+
         override suspend fun deleteRecord(
             owner: DataOwner,
             id: Long

@@ -366,6 +366,114 @@ class RoomObservationRepositoryTest {
         assertTrue(repository.observeRecords(OWNER_B).first().isEmpty())
     }
 
+    // ---------- Update ----------
+
+    @Test
+    fun editKeepsIdOwnerDateGpsPhotoAndEventId() = runBlocking {
+        val photo = "observation_photos/12345678-1234-1234-1234-123456789abc.jpg"
+        repository.addRecord(
+            OWNER_A, "Рекс", ObservationType.PULSE, 90.0, "Стара примітка",
+            latitude = 49.84, longitude = 24.03, photoPath = photo
+        )
+        val before = rawRows().single()
+
+        assertTrue(
+            repository.updateRecord(
+                OWNER_A, before.id, "  Луна ", ObservationType.TEMPERATURE, 38.6, "Нова примітка"
+            )
+        )
+
+        val after = rawRows().single()
+        assertEquals(
+            before.copy(petName = "Луна", type = "TEMPERATURE", value = 38.6, note = after.note),
+            after
+        )
+        val shown = repository.observeRecords(OWNER_A).first().single()
+        assertEquals("Нова примітка", shown.note)
+        assertEquals(38.6, shown.value, 0.0)
+        // Статистика бачить оновлене значення, а не новий запис.
+        assertEquals(1, repository.observeRecords(OWNER_A).first().summary().observationCount)
+    }
+
+    @Test
+    fun editedNoteIsEncryptedAndUnchangedNoteKeepsCiphertext() = runBlocking {
+        val id = add(OWNER_A, "Примітка")
+        val originalCipher = rawRows().single().note
+
+        // Текст не змінено (лише пробіли) — шифротекст той самий.
+        assertTrue(repository.updateRecord(OWNER_A, id, "Барсик", ObservationType.PULSE, 95.0, " Примітка "))
+        assertEquals(originalCipher, rawRows().single().note)
+        // null — примітку не чіпаємо.
+        assertTrue(repository.updateRecord(OWNER_A, id, "Барсик", ObservationType.PULSE, 96.0, null))
+        assertEquals(originalCipher, rawRows().single().note)
+
+        assertTrue(repository.updateRecord(OWNER_A, id, "Барсик", ObservationType.PULSE, 96.0, "Секретна зміна"))
+        val raw = rawRows().single()
+        assertTrue(raw.noteEncrypted)
+        assertTrue(raw.note.startsWith("v1:"))
+        assertFalse(raw.note.contains("Секретна"))
+        assertNotEquals(originalCipher, raw.note)
+        assertEquals("Секретна зміна", repository.observeRecords(OWNER_A).first().single().note)
+    }
+
+    @Test
+    fun editDoesNotOverwriteUnavailableNoteAndFailedEncryptionChangesNothing() = runBlocking {
+        val id = add(OWNER_A, "Буде пошкоджено")
+        database.openHelper.writableDatabase.execSQL(
+            "UPDATE observations SET note = 'v1:AAAA' WHERE id = ?", arrayOf<Any>(id)
+        )
+        assertTrue(repository.updateRecord(OWNER_A, id, "Рекс", ObservationType.PULSE, 91.0, "Заміна"))
+        assertEquals("v1:AAAA", rawRows().single().note)
+        assertEquals(91.0, rawRows().single().value, 0.0)
+
+        val second = add(OWNER_A, "Ціла")
+        val before = rawRows().single { it.id == second }
+        cipher.allowedEncryptions = 0
+        try {
+            repository.updateRecord(OWNER_A, second, "Інша", ObservationType.SLEEP, 8.0, "Нова")
+            fail("Очікувалась NoteEncryptionException")
+        } catch (expected: NoteEncryptionException) {
+            // очікувано
+        }
+        // Транзакцію відкочено: жодне поле не змінилось.
+        assertEquals(before, rawRows().single { it.id == second })
+    }
+
+    @Test
+    fun foreignMissingAndStaleSessionEditsAreRejected() = runBlocking {
+        val idA = add(OWNER_A, "A1")
+        val beforeA = rawRows().single()
+
+        // Запис A не знайдено від імені B.
+        guard.active.value = OWNER_B
+        assertFalse(repository.updateRecord(OWNER_B, idA, "Чужий", ObservationType.PULSE, 1.0, "x"))
+        // Застарілий контекст A після входу B.
+        assertDenied { repository.updateRecord(OWNER_A, idA, "Пізно", ObservationType.PULSE, 1.0, "x") }
+        // Новий вхід того самого користувача — старий loginId відхилено.
+        guard.active.value = OWNER_A.copy(loginId = "login-a-2")
+        assertDenied { repository.updateRecord(OWNER_A, idA, "Пізно", ObservationType.PULSE, 1.0, "x") }
+        guard.active.value = null
+        assertDenied { repository.updateRecord(OWNER_A, idA, "Пізно", ObservationType.PULSE, 1.0, "x") }
+
+        guard.active.value = OWNER_A
+        assertFalse(repository.updateRecord(OWNER_A, idA + 100, "Немає", ObservationType.PULSE, 1.0, "x"))
+        assertEquals(listOf(beforeA), rawRows())
+    }
+
+    @Test
+    fun hardwareStepsRecordKeepsTypeAndValue() = runBlocking {
+        val id = add(OWNER_A, "Крокомір", ObservationType.STEPS)
+
+        try {
+            repository.updateRecord(OWNER_A, id, "Рекс", ObservationType.STEPS, 5000.0, null)
+            fail("Очікувалась відмова змінити значення кроків")
+        } catch (expected: IllegalArgumentException) {
+            // очікувано
+        }
+        assertTrue(repository.updateRecord(OWNER_A, id, "Луна", ObservationType.STEPS, 90.0, null))
+        assertEquals("STEPS" to "Луна", rawRows().single().let { it.type to it.petName })
+    }
+
     private suspend fun assertDenied(block: suspend () -> Unit) {
         try {
             block()

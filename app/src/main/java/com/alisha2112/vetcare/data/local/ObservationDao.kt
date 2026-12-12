@@ -42,6 +42,30 @@ interface ObservationDao {
     @Query("DELETE FROM observations WHERE id = :id AND owner_id = :ownerId")
     suspend fun deleteById(id: Long, ownerId: Long): Int
 
+    /**
+     * Оновлює лише поля, доступні для редагування. id, owner_id, дата,
+     * координати, фото та client_event_id не змінюються.
+     *
+     * @return кількість оновлених рядків (0 — запису немає або він чужий).
+     */
+    @Query(
+        """
+        UPDATE observations
+        SET pet_name = :petName, type = :type, value = :value,
+            note = :note, note_encrypted = :noteEncrypted
+        WHERE id = :id AND owner_id = :ownerId
+        """
+    )
+    suspend fun updateEditable(
+        id: Long,
+        ownerId: Long,
+        petName: String,
+        type: String,
+        value: Double,
+        note: String,
+        noteEncrypted: Boolean
+    ): Int
+
     // --- Записи без власника (legacy) ---
 
     @Query("SELECT COUNT(*) FROM observations WHERE owner_id IS NULL")
